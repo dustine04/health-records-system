@@ -75,6 +75,10 @@ const emptyForm = () => ({
   lmp: "",
   edc: "",
 
+  registration_weight_kg: "",
+  registration_systolic_bp: "",
+  registration_diastolic_bp: "",
+  registration_temperature_c: "",
   civil_status: "",
   husband_name: "",
   philhealth_no: "",
@@ -174,6 +178,7 @@ function FormField({
   placeholder = "",
   disabled = false,
   min,
+  step,
 }) {
   return (
     <div>
@@ -188,6 +193,7 @@ function FormField({
         disabled={disabled}
         placeholder={placeholder}
         min={min}
+        step={step}
         className={`${inputClass} disabled:bg-gray-100`}
       />
     </div>
@@ -805,6 +811,22 @@ export default function BhwPregnantWomen() {
       lmp: record.lmp || "",
       edc: record.edc || "",
 
+      registration_weight_kg:
+        record.registration_weight_kg == null
+          ? ""
+          : String(record.registration_weight_kg),
+      registration_systolic_bp:
+        record.registration_systolic_bp == null
+          ? ""
+          : String(record.registration_systolic_bp),
+      registration_diastolic_bp:
+        record.registration_diastolic_bp == null
+          ? ""
+          : String(record.registration_diastolic_bp),
+      registration_temperature_c:
+        record.registration_temperature_c == null
+          ? ""
+          : String(record.registration_temperature_c),
       civil_status: record.civil_status || "",
       husband_name: record.husband_name || "",
       philhealth_no: record.philhealth_no || "",
@@ -907,7 +929,35 @@ export default function BhwPregnantWomen() {
       return;
     }
 
+    const vitalValues = {};
+    for (const [key, label, integer] of [
+      ["registration_weight_kg", "Weight (kg)", false],
+      ["registration_systolic_bp", "Systolic BP (mmHg)", true],
+      ["registration_diastolic_bp", "Diastolic BP (mmHg)", true],
+      ["registration_temperature_c", "Temperature (°C)", false],
+    ]) {
+      const raw = String(form[key] ?? "").trim();
+      const value = raw === "" ? null : Number(raw);
+      if (
+        value !== null &&
+        (!Number.isFinite(value) ||
+          value <= 0 ||
+          (integer && !Number.isInteger(value)))
+      ) {
+        alert(`Please enter a valid ${label}.`);
+        return;
+      }
+      vitalValues[key] = value;
+    }
+    if (
+      (vitalValues.registration_systolic_bp === null) !==
+      (vitalValues.registration_diastolic_bp === null)
+    ) {
+      alert("Please enter both blood pressure readings or leave both blank.");
+      return;
+    }
     const payload = {
+      ...vitalValues,
       resident_id: combined ? null : Number(form.resident_id),
       family_record_no: form.family_record_no.trim() || null,
       date_of_registration: form.date_of_registration,
@@ -1716,6 +1766,7 @@ export default function BhwPregnantWomen() {
                           <option value="">Select status</option>
                           <option value="Single">Single</option>
                           <option value="Married">Married</option>
+                          <option value="Common Law">Common Law</option>
                           <option value="Widowed">Widowed</option>
                           <option value="Separated">Separated</option>
                           <option value="Divorced">Divorced</option>
@@ -1723,11 +1774,11 @@ export default function BhwPregnantWomen() {
                       </div>
 
                       <FormField
-                        label="Name of Husband"
+                        label="Name of Husband / Partner"
                         name="husband_name"
                         value={form.husband_name}
                         onChange={handleChange}
-                        placeholder="Name of husband"
+                        placeholder="Name of husband / partner"
                       />
 
                       <FormField
@@ -1776,6 +1827,50 @@ export default function BhwPregnantWomen() {
                           placeholder="Health facility"
                         />
                       </div>
+                    </div>
+                  </FormSection>
+
+                  <FormSection
+                    title="Initial Vital Signs"
+                    description="Optional measurements taken at registration."
+                  >
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <FormField
+                        label="Weight (kg)"
+                        name="registration_weight_kg"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={form.registration_weight_kg}
+                        onChange={handleChange}
+                      />
+                      <FormField
+                        label="Systolic BP (mmHg)"
+                        name="registration_systolic_bp"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={form.registration_systolic_bp}
+                        onChange={handleChange}
+                      />
+                      <FormField
+                        label="Diastolic BP (mmHg)"
+                        name="registration_diastolic_bp"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={form.registration_diastolic_bp}
+                        onChange={handleChange}
+                      />
+                      <FormField
+                        label="Temperature (°C)"
+                        name="registration_temperature_c"
+                        type="number"
+                        min="0.1"
+                        step="0.1"
+                        value={form.registration_temperature_c}
+                        onChange={handleChange}
+                      />
                     </div>
                   </FormSection>
 
@@ -1933,7 +2028,7 @@ export default function BhwPregnantWomen() {
                     />
 
                     <DetailItem
-                      label="Husband"
+                      label="Husband / Partner"
                       value={selectedRecord.husband_name}
                     />
 
@@ -1993,6 +2088,27 @@ export default function BhwPregnantWomen() {
                     <DetailItem
                       label="PhilHealth No."
                       value={selectedRecord.philhealth_no}
+                    />
+                  </div>
+                </FormSection>
+
+                <FormSection title="Initial Vital Signs">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <DetailItem
+                      label="Weight (kg)"
+                      value={selectedRecord.registration_weight_kg}
+                    />
+                    <DetailItem
+                      label="Systolic BP (mmHg)"
+                      value={selectedRecord.registration_systolic_bp}
+                    />
+                    <DetailItem
+                      label="Diastolic BP (mmHg)"
+                      value={selectedRecord.registration_diastolic_bp}
+                    />
+                    <DetailItem
+                      label="Temperature (°C)"
+                      value={selectedRecord.registration_temperature_c}
                     />
                   </div>
                 </FormSection>

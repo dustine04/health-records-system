@@ -886,6 +886,54 @@ export async function downloadBhwMonthlyReportPdf({
       : blankRows(2, 5)
   );
 
+  // Supplementary monitoring indicators (not official numbered FHSIS fields).
+  ensureSpace(35);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.text("Supplementary: Maternal Postpartum Monitoring", left, y);
+  y += 6;
+  const postpartum = report.maternal_postpartum_indicators;
+  if (postpartum && typeof postpartum === "object") {
+    table(["Indicator", "Total"], [
+  [
+    "mothers_monitored",
+    "Mothers monitored"
+  ],
+  [
+    "total_visits",
+    "Total postpartum visits"
+  ],
+  [
+    "reviewed_visits",
+    "Reviewed visits"
+  ],
+  [
+    "pending_visits",
+    "Pending review"
+  ],
+  [
+    "returned_visits",
+    "Returned visits"
+  ],
+  [
+    "scheduled_followups",
+    "Mothers with scheduled follow-ups"
+  ],
+  [
+    "overdue_followups",
+    "Mothers with overdue follow-ups"
+  ]
+].map(([key, label]) => [label, postpartum[key] == null ? "Not recorded" : text(postpartum[key])]), { fontSize: 8, columnStyles: { 1: { cellWidth: 30, halign: "center" } } });
+    const note = doc.splitTextToSize("Follow-up cutoff: " + (dateText(postpartum.cutoff) || "Not recorded") + ". Review statuses reflect report generation. Counts cover this BHW's recorded visits in areas assigned at generation.", width);
+    ensureSpace(note.length * 4 + 5);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.text(note, left, y);
+    y += note.length * 4 + 5;
+  } else {
+    line("Postpartum monitoring statistics were not included in this report.");
+  }
+
   // =====================================================
   // 21. PREPARED BY
   // =====================================================

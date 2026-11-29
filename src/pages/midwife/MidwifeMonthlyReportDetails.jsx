@@ -1610,6 +1610,53 @@ export default function MidwifeMonthlyReportDetails() {
           </div>
         </div>
 
+        <section className="rounded-xl border border-gray-200 bg-white p-5">
+          <SectionTitle
+            icon={HeartPulse}
+            title="Maternal Postpartum Monitoring Summary"
+            description="Supplementary indicators saved in the submitted BHW report."
+          />
+          {reportData.maternal_postpartum_indicators &&
+          typeof reportData.maternal_postpartum_indicators === "object" ? (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ["mothers_monitored", "Mothers monitored"],
+                  ["total_visits", "Total postpartum visits"],
+                  ["reviewed_visits", "Reviewed visits"],
+                  ["pending_visits", "Pending review"],
+                  ["returned_visits", "Returned visits"],
+                  ["scheduled_followups", "Mothers with scheduled follow-ups"],
+                  ["overdue_followups", "Mothers with overdue follow-ups"],
+                ].map(([key, label]) => (
+                  <InfoItem
+                    key={key}
+                    label={label}
+                    value={
+                      reportData.maternal_postpartum_indicators[key] ??
+                      "Not recorded"
+                    }
+                  />
+                ))}
+              </div>
+              <p className="mt-3 text-xs text-gray-500">
+                Follow-up cutoff:{" "}
+                {formatDate(reportData.maternal_postpartum_indicators.cutoff)}.
+                Review statuses reflect report generation. Counts cover this
+                BHW's recorded visits in areas assigned at generation.
+              </p>
+              <p className="mt-2 text-xs text-gray-500">
+                Reviewing this monthly report does not change individual
+                postpartum visit review statuses.
+              </p>
+            </>
+          ) : (
+            <p className="text-sm text-gray-500">
+              Postpartum monitoring statistics were not included in this report.
+            </p>
+          )}
+        </section>
+
         {/* ====================================================
             PREGNANT WOMEN
         ===================================================== */}

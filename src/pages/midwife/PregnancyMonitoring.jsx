@@ -58,6 +58,10 @@ const today = () => {
 /* =========================================================
    LOCAL DRAFT STORAGE — IndexedDB (Dexie)
 ========================================================= */
+// Temporarily disabled: BHW handles missed ANC SMS reminders.
+// Set to true to restore Midwife SMS sending.
+const MIDWIFE_ANC_SMS_ENABLED = false;
+
 const DRAFT_SAVE_DELAY = 500;
 const formatDraftTime = (value) => {
   if (!value) return "";
@@ -546,6 +550,7 @@ export default function PregnancyMonitoring() {
 
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [phase, setPhase] = useState("all");
   const [selectedPregnancy, setSelectedPregnancy] = useState(null);
 
   const [homeVisits, setHomeVisits] = useState([]);
@@ -555,6 +560,8 @@ export default function PregnancyMonitoring() {
 
   const [ancModal, setAncModal] = useState(false);
   const [editingAnc, setEditingAnc] = useState(null);
+  const [intake, setIntake] = useState(null);
+  const [intakeRefresh, setIntakeRefresh] = useState(0);
   const [ancForm, setAncForm] = useState(emptyAncForm);
 
   const [referralModal, setReferralModal] = useState(false);
@@ -1072,6 +1079,7 @@ export default function PregnancyMonitoring() {
   );
 
   const submitManualSms = async () => {
+    if (!MIDWIFE_ANC_SMS_ENABLED) return;
     if (!smsTarget || smsSending || user?.role !== "midwife") return;
     setSmsSending(true);
     setSmsFeedback("");
@@ -1120,9 +1128,14 @@ export default function PregnancyMonitoring() {
 
   const filteredPregnancies = useMemo(() => {
     const keyword = search.trim().toLowerCase();
-    if (!keyword) return pregnancies;
+    const scoped = pregnancies.filter(
+      (p) =>
+        phase === "all" ||
+        (phase === "postpartum" ? postpartumEligible(p) : !pregnancyClosed(p)),
+    );
+    if (!keyword) return scoped;
 
-    return pregnancies.filter((item) => {
+    return scoped.filter((item) => {
       const resident = item.resident;
       const household = resident?.households;
       const localArea = household?.local_areas;
@@ -1142,7 +1155,7 @@ export default function PregnancyMonitoring() {
           .includes(keyword),
       );
     });
-  }, [pregnancies, search]);
+  }, [pregnancies, search, phase]);
 
   const statistics = useMemo(() => {
     const active = pregnancies.filter((item) =>
@@ -1435,8 +1448,11 @@ export default function PregnancyMonitoring() {
     return ancVisits.length + 1;
   };
 
-  const openAddAnc = () => {
-    const visitDate = today();
+  const openAddAnc = (row) => {
+    if (!row?.vitals || user?.role !== "midwife" || !navigator.onLine) return;
+    setIntake(row);
+    if (pregnancyClosed(selectedPregnancy)) return;
+    const visitDate = row.visit_date;
     const gestationalAge = calculateGestationalAge(
       selectedPregnancy?.lmp,
       visitDate,
@@ -1445,6 +1461,7 @@ export default function PregnancyMonitoring() {
     setEditingAnc(null);
     const initialForm = {
       ...emptyAncForm,
+      ...row.vitals,
       visit_number: getNextVisitNumber(),
       visit_date: visitDate,
       gestational_age_weeks:
@@ -1452,12 +1469,18 @@ export default function PregnancyMonitoring() {
           ? String(gestationalAge.weeks)
           : "",
     };
-    const key = pregnancyDraftKey(user, selectedPregnancy?.id, "anc", "new");
+    const key = pregnancyDraftKey(
+      user,
+      selectedPregnancy?.id,
+      "anc",
+      `intake-${row.id}`,
+    );
     prepareDraft(key, initialForm, "ANC visit", setAncForm);
     setAncModal(true);
   };
 
   const openEditAnc = (visit) => {
+    setIntake(null);
     setEditingAnc(visit);
 
     const form = { ...emptyAncForm };
@@ -1548,6 +1571,21 @@ export default function PregnancyMonitoring() {
   const saveAnc = async (event) => {
     event.preventDefault();
     if (!selectedPregnancy) return;
+    if (
+      !editingAnc &&
+      (pregnancyClosed(selectedPregnancy) ||
+        !intake ||
+        !navigator.onLine ||
+        user?.role !== "midwife")
+    )
+      return;
+    if (
+      ancForm.next_visit_date &&
+      ancForm.next_visit_date <= ancForm.visit_date
+    ) {
+      alert("Next appointment must be after the visit date.");
+      return;
+    }
 
     try {
       setSaving(true);
@@ -1591,6 +1629,7 @@ export default function PregnancyMonitoring() {
       }
 
       if (!navigator.onLine) {
+        if (intake) throw new Error("Connect to complete the ANC handoff.");
         await queueClinicalOffline(
           "pregnant_woman_visits",
           editingAnc ? "update" : "insert",
@@ -1614,11 +1653,12 @@ export default function PregnancyMonitoring() {
           .select("id")
           .single();
       } else {
-        result = await supabase
-          .from("pregnant_woman_visits")
-          .insert(payload)
-          .select("id")
-          .single();
+        result = await supabase.rpc("mchms_anc_intake_complete", {
+          p_token: sessionStorage.getItem("mchms_session_token"),
+          p_pregnancy_id: selectedPregnancy.id,
+          p_intake_id: intake.id,
+          p_data: payload,
+        });
       }
 
       if (result.error) throw result.error;
@@ -1643,6 +1683,8 @@ export default function PregnancyMonitoring() {
       if (!audited) notifyAuditFailure();
 
       await clearSavedDraft();
+      setIntake(null);
+      setIntakeRefresh((n) => n + 1);
       setAncModal(false);
       setEditingAnc(null);
 
@@ -1823,6 +1865,13 @@ export default function PregnancyMonitoring() {
   const saveOutcome = async (event) => {
     event.preventDefault();
     if (!selectedPregnancy) return;
+    if (
+      pregnancyClosed(outcomeForm) &&
+      (!outcomeForm.date_of_delivery || outcomeForm.date_of_delivery > today())
+    ) {
+      alert("Enter a valid pregnancy completion date.");
+      return;
+    }
 
     try {
       setSaving(true);
@@ -1962,7 +2011,7 @@ export default function PregnancyMonitoring() {
 
   return (
     <DashboardLayout>
-      {(smsSuccess || smsFeedback) && (
+      {MIDWIFE_ANC_SMS_ENABLED && (smsSuccess || smsFeedback) && (
         <div
           className="fixed right-4 top-20 z-[190] w-[min(26rem,calc(100vw-2rem))]"
           role={smsFeedback ? "alert" : "status"}
@@ -1991,7 +2040,7 @@ export default function PregnancyMonitoring() {
           </div>
         </div>
       )}
-      {smsTarget && (
+      {MIDWIFE_ANC_SMS_ENABLED && smsTarget && (
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 p-4"
           role="dialog"
@@ -2305,6 +2354,16 @@ export default function PregnancyMonitoring() {
                   placeholder="Search pregnant woman, household, barangay..."
                   className="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 />
+                <select
+                  aria-label="Monitoring phase"
+                  value={phase}
+                  onChange={(e) => setPhase(e.target.value)}
+                  className="rounded-lg border bg-white px-3 py-2 text-sm"
+                >
+                  <option value="all">All records</option>
+                  <option value="prenatal">Prenatal</option>
+                  <option value="postpartum">Postpartum</option>
+                </select>
               </div>
             </div>
 
@@ -2488,7 +2547,8 @@ export default function PregnancyMonitoring() {
                               )}
                             </td>
                             <td className="px-5 py-4 text-right">
-                              {user?.role === "midwife" &&
+                              {MIDWIFE_ANC_SMS_ENABLED &&
+                                user?.role === "midwife" &&
                                 checkupStatus.key === "missed" &&
                                 online &&
                                 !smsLoading &&
@@ -2669,7 +2729,11 @@ export default function PregnancyMonitoring() {
                     {statusOptions.map(([value, label]) => (
                       <button
                         key={value}
-                        onClick={() => updateStatus(value)}
+                        onClick={() =>
+                          pregnancyClosed({ status: value })
+                            ? openOutcomeModal()
+                            : updateStatus(value)
+                        }
                         className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
                           selectedPregnancy.status === value
                             ? statusStyles[value]
@@ -2681,6 +2745,22 @@ export default function PregnancyMonitoring() {
                     ))}
                   </div>
                 </section>
+
+                {postpartumEligible(selectedPregnancy) && (
+                  <PostpartumReview
+                    key={selectedPregnancy.id}
+                    pregnancy={selectedPregnancy}
+                    user={user}
+                    online={online}
+                  />
+                )}
+                {pregnancyClosed(selectedPregnancy) &&
+                  !postpartumEligible(selectedPregnancy) && (
+                    <p className="rounded-lg bg-amber-50 p-4 text-sm">
+                      Record the pregnancy completion date to enable postpartum
+                      monitoring.
+                    </p>
+                  )}
 
                 {/* BHW HOME VISITS */}
                 <section className="rounded-xl border bg-white">
@@ -2747,6 +2827,13 @@ export default function PregnancyMonitoring() {
                   </div>
                 </section>
 
+                <AncIntake
+                  key={`${selectedPregnancy.id}:${intakeRefresh}`}
+                  pregnancy={selectedPregnancy}
+                  user={user}
+                  online={online}
+                  onAssess={openAddAnc}
+                />
                 {/* ANC VISITS */}
                 <section className="rounded-xl border bg-white">
                   <div className="flex items-center justify-between border-b p-5">
@@ -2784,13 +2871,6 @@ export default function PregnancyMonitoring() {
                         </div>
                       )}
                     </div>
-
-                    <button
-                      onClick={openAddAnc}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                    >
-                      <Plus size={15} /> Add ANC Visit
-                    </button>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -3003,83 +3083,25 @@ export default function PregnancyMonitoring() {
             </FormSection>
 
             <FormSection title="Vital Signs" icon={Activity}>
-              <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-                <FormInput
-                  label="Respiratory Rate"
-                  type="number"
-                  value={ancForm.respiratory_rate}
-                  onChange={(value) =>
-                    handleAncChange("respiratory_rate", value)
-                  }
-                />
-                <FormInput
-                  label="Systolic BP"
-                  type="number"
-                  value={ancForm.systolic_bp}
-                  onChange={(value) => handleAncChange("systolic_bp", value)}
-                />
-                <FormInput
-                  label="Diastolic BP"
-                  type="number"
-                  value={ancForm.diastolic_bp}
-                  onChange={(value) => handleAncChange("diastolic_bp", value)}
-                />
-                <FormInput
-                  label="Pulse Rate"
-                  type="number"
-                  value={ancForm.pulse_rate}
-                  onChange={(value) => handleAncChange("pulse_rate", value)}
-                />
-                <FormInput
-                  label="Temperature"
-                  type="number"
-                  step="0.1"
-                  value={ancForm.temperature}
-                  onChange={(value) => handleAncChange("temperature", value)}
-                />
-                <FormInput
-                  label="Fundal Height (cm)"
-                  type="number"
-                  step="0.1"
-                  value={ancForm.fundal_height_cm}
-                  onChange={(value) =>
-                    handleAncChange("fundal_height_cm", value)
-                  }
-                />
-                <FormInput
-                  label="Weight (kg)"
-                  type="number"
-                  step="0.1"
-                  value={ancForm.weight_kg}
-                  onChange={(value) => handleAncChange("weight_kg", value)}
-                />
-                <FormInput
-                  label="Fetal Heart Rate"
-                  type="number"
-                  value={ancForm.fetal_heart_rate}
-                  onChange={(value) =>
-                    handleAncChange("fetal_heart_rate", value)
-                  }
-                />
-                <FormInput
-                  label="Hemoglobin"
-                  type="number"
-                  step="0.1"
-                  value={ancForm.hemoglobin}
-                  onChange={(value) => handleAncChange("hemoglobin", value)}
-                />
-                <FormInput
-                  label="Urine Protein"
-                  value={ancForm.urine_protein}
-                  onChange={(value) => handleAncChange("urine_protein", value)}
-                />
-              </div>
-              <div className="mt-4">
-                <CheckboxField
-                  label="Edema"
-                  checked={ancForm.edema}
-                  onChange={(value) => handleAncChange("edema", value)}
-                />
+              <p className="text-sm text-gray-500">
+                {intake
+                  ? "Submitted by BHW — original measurements are read-only."
+                  : "Existing ANC measurements"}
+              </p>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {ancVitalFields.map(([key, label]) => (
+                  <div key={key} className="rounded border p-2 text-sm">
+                    {label}:{" "}
+                    {(intake?.vitals ?? ancForm)[key] == null ||
+                    (intake?.vitals ?? ancForm)[key] === ""
+                      ? "Not recorded"
+                      : key === "edema"
+                        ? (intake?.vitals ?? ancForm)[key]
+                          ? "Present"
+                          : "Absent"
+                        : String((intake?.vitals ?? ancForm)[key])}
+                  </div>
+                ))}
               </div>
             </FormSection>
 
@@ -3596,5 +3618,406 @@ function Modal({ title, children, onClose, large = false }) {
         <div className="overflow-y-auto p-5">{children}</div>
       </div>
     </div>
+  );
+}
+
+function pregnancyClosed(p) {
+  return ["delivered", "miscarriage", "stillbirth"].includes(p?.status);
+}
+function postpartumEligible(p) {
+  return pregnancyClosed(p) && Boolean(p.date_of_delivery);
+}
+
+function PostpartumReview({ pregnancy, user, online }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [target, setTarget] = useState(null);
+  const [notes, setNotes] = useState("");
+  const [status, setStatus] = useState("reviewed");
+  const canReview = user?.role === "midwife";
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    setRows([]);
+    try {
+      if (!online)
+        throw new Error("Connect to the internet to view postpartum records.");
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Please sign in again.");
+      const { data, error } = await supabase.rpc(
+        "mchms_list_postpartum_visits",
+        { p_token: token, p_pregnancy_id: pregnancy.id },
+      );
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error("Invalid postpartum response.");
+      setRows(data);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [pregnancy.id, online]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!canReview || !online || busy || !target) return;
+    if (!notes.trim()) {
+      setError("Enter assessment or return notes.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Please sign in again.");
+      const { error } = await supabase.rpc("mchms_review_postpartum_visit", {
+        p_token: token,
+        p_pregnancy_id: pregnancy.id,
+        p_visit_id: target.id,
+        p_status: status,
+        p_notes: notes.trim(),
+        p_expected_updated_at: target.updated_at,
+      });
+      if (error) throw error;
+      setTarget(null);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const latest = rows[0];
+  const schedule = latest?.next_visit_date
+    ? getCheckupStatus(latest.next_visit_date, "active")
+    : null;
+  return (
+    <section className="rounded-xl border border-pink-200 bg-white p-5 space-y-4">
+      <div className="flex flex-wrap justify-between gap-3">
+        <div>
+          <h3 className="font-semibold text-pink-800">
+            Maternal Postpartum Monitoring
+          </h3>
+          <p className="text-sm text-gray-500">
+            Completion date: {formatDate(pregnancy.date_of_delivery)} · BHW
+            observations and Midwife review
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          disabled={!online || loading || busy}
+          className="rounded-lg border px-3 py-2 text-sm"
+        >
+          Refresh
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+      {loading ? (
+        <p>Loading postpartum visits...</p>
+      ) : !error && rows.length === 0 ? (
+        <p>No postpartum visits recorded.</p>
+      ) : null}
+      {schedule && (
+        <p className={`rounded-lg p-3 text-sm ${schedule.className}`}>
+          Next postpartum follow-up: {formatDate(latest.next_visit_date)} —{" "}
+          {schedule.key === "missed"
+            ? "Missed postpartum visit"
+            : schedule.label}
+        </p>
+      )}
+      {rows.map((row) => (
+        <article
+          key={row.id}
+          className="rounded-lg border p-4 space-y-2 text-sm"
+        >
+          <div className="flex justify-between gap-2">
+            <strong>{formatDate(row.visit_date)}</strong>
+            <span className="rounded bg-gray-100 px-2 py-1">
+              {row.review_status}
+            </span>
+          </div>
+          <p className="whitespace-pre-wrap">Findings: {row.findings || "—"}</p>
+          <p className="whitespace-pre-wrap">
+            Danger signs: {row.danger_signs || "Not documented"}
+          </p>
+          <p className="whitespace-pre-wrap">
+            Action taken: {row.action_taken || "—"}
+          </p>
+          <p>Next visit: {formatDate(row.next_visit_date)}</p>
+          <p className="whitespace-pre-wrap">
+            Review notes: {row.review_notes || "—"}
+          </p>
+          {canReview && row.review_status === "pending" && (
+            <button
+              type="button"
+              disabled={!online || busy}
+              onClick={() => {
+                setTarget(row);
+                setNotes("");
+                setStatus("reviewed");
+              }}
+              className="rounded bg-pink-700 px-3 py-2 text-white"
+            >
+              Review visit
+            </button>
+          )}
+        </article>
+      ))}
+      {target && (
+        <form onSubmit={submit} className="space-y-3 rounded-lg border p-4">
+          <h4 className="font-semibold">
+            Review visit — {formatDate(target.visit_date)}
+          </h4>
+          <label className="block text-sm">
+            Decision
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="block w-full rounded border p-2"
+            >
+              <option value="reviewed">Reviewed</option>
+              <option value="returned">Return for correction</option>
+            </select>
+          </label>
+          <label className="block text-sm">
+            Clinical assessment / review notes
+            <textarea
+              required
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="block w-full rounded border p-2"
+              rows={4}
+            />
+          </label>
+          <div className="flex gap-2">
+            <button
+              disabled={busy || !online}
+              className="rounded bg-pink-700 px-4 py-2 text-white"
+            >
+              {busy ? "Saving..." : "Save review"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setTarget(null)}
+              className="rounded border px-4 py-2"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+const ancVitalFields = [
+  ["respiratory_rate", "Respiratory Rate"],
+  ["systolic_bp", "Systolic BP"],
+  ["diastolic_bp", "Diastolic BP"],
+  ["pulse_rate", "Pulse Rate"],
+  ["temperature", "Temperature (°C)"],
+  ["fundal_height_cm", "Fundal Height (cm)"],
+  ["weight_kg", "Weight (kg)"],
+  ["fetal_heart_rate", "Fetal Heart Rate"],
+  ["hemoglobin", "Hemoglobin"],
+  ["urine_protein", "Urine Protein"],
+  ["edema", "Edema"],
+];
+function AncIntake({ pregnancy, user, online, onAssess }) {
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ visit_date: "", edema: "" });
+  const requestId = useRef(null);
+  const lock = useRef(false);
+  const rpc = async (name, args = {}) => {
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token) throw new Error("Please sign in again.");
+    const { data, error } = await supabase.rpc(name, {
+      p_token: token,
+      p_pregnancy_id: pregnancy.id,
+      ...args,
+    });
+    if (error) throw error;
+    return data;
+  };
+  const refresh = async () => {
+    setError("");
+    try {
+      setRows((await rpc("mchms_anc_intake_list")) || []);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  useEffect(() => {
+    setRows([]);
+    setForm({ visit_date: "", edema: "" });
+    requestId.current = null;
+    if (online) void refresh();
+  }, [pregnancy.id, online]);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (lock.current || !online) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      if (!requestId.current) requestId.current = crypto.randomUUID();
+      await rpc("mchms_anc_intake_submit", {
+        p_request_id: requestId.current,
+        p_data: form,
+      });
+      requestId.current = null;
+      setForm({ visit_date: "", edema: "" });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  const active =
+    ["active", "for_review", "high_risk", "referred"].includes(
+      pregnancy.status || "active",
+    ) && !pregnancy.date_of_delivery;
+  return (
+    <section className="rounded-xl border bg-white p-5 space-y-4">
+      <div className="flex justify-between items-center">
+        <h3 className="font-semibold">ANC vital signs — BHW handoff</h3>
+        <button
+          type="button"
+          disabled={!online || busy}
+          onClick={refresh}
+          className="text-blue-700 text-sm"
+        >
+          Refresh submissions
+        </button>
+      </div>
+      {!online && (
+        <p className="text-amber-700 text-sm">
+          Internet connection required for ANC handoff.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-red-700 text-sm">
+          {error}
+        </p>
+      )}
+      {user?.role === "bhw" &&
+        active &&
+        online &&
+        !rows.some((r) => r.status === "pending") && (
+          <form onSubmit={submit} className="space-y-3">
+            <label className="block text-sm">
+              Visit date
+              <input
+                required
+                type="date"
+                value={form.visit_date}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, visit_date: e.target.value }))
+                }
+                className="block border rounded p-2"
+              />
+            </label>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {ancVitalFields.map(([key, label]) => (
+                <label key={key} className="text-sm">
+                  {label}
+                  {key === "edema" ? (
+                    <select
+                      className="block w-full border rounded p-2"
+                      value={form[key] ?? ""}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, [key]: e.target.value }))
+                      }
+                    >
+                      <option value="">Not assessed</option>
+                      <option value="true">Present</option>
+                      <option value="false">Absent</option>
+                    </select>
+                  ) : (
+                    <input
+                      className="block w-full border rounded p-2"
+                      type={key === "urine_protein" ? "text" : "number"}
+                      step={
+                        [
+                          "temperature",
+                          "fundal_height_cm",
+                          "weight_kg",
+                          "hemoglobin",
+                        ].includes(key)
+                          ? "any"
+                          : "1"
+                      }
+                      value={form[key] ?? ""}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, [key]: e.target.value }))
+                      }
+                    />
+                  )}
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-gray-500">
+              Leave unavailable measurements blank. Record only measurements or
+              results obtained under health center protocols.
+            </p>
+            <button
+              disabled={busy}
+              className="rounded-lg bg-blue-600 text-white px-4 py-2"
+            >
+              {busy ? "Submitting..." : "Submit vital signs to Midwife"}
+            </button>
+          </form>
+        )}
+      {rows.map((r) => (
+        <div key={r.id} className="border rounded-lg p-3 space-y-2">
+          <div className="flex justify-between">
+            <strong>{r.visit_date}</strong>
+            <span className="text-sm">
+              {r.status === "pending" ? "Pending assessment" : "Completed"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
+            {ancVitalFields.map(([k, l]) => (
+              <div key={k}>
+                {l}:{" "}
+                {r.vitals[k] == null
+                  ? "Not recorded"
+                  : k === "edema"
+                    ? r.vitals[k]
+                      ? "Present"
+                      : "Absent"
+                    : String(r.vitals[k])}
+              </div>
+            ))}
+          </div>
+          {user?.role === "midwife" &&
+            active &&
+            online &&
+            r.status === "pending" && (
+              <button
+                type="button"
+                onClick={() => onAssess(r)}
+                className="bg-teal-700 text-white rounded px-3 py-2"
+              >
+                Continue ANC assessment
+              </button>
+            )}
+        </div>
+      ))}
+    </section>
   );
 }

@@ -74,7 +74,19 @@ const pendingRows = (userId) =>
 function normalizeSchedulingData(section, data) {
   const normalized = { ...data };
 
-  const fields = schedulingFields[section] || [];
+  const fields = [...(schedulingFields[section] || []), ...(section === "newborn" ? [
+    "delivery_type", "birth_order", "delivery_attendant", "past_disease",
+    "teething_age", "sitting_age", "standing_age", "walking_age", "nbs_referral"
+  ] : [])];
+  if (section === "newborn" && Object.prototype.hasOwnProperty.call(normalized, "birth_length_cm")) {
+    const value = normalized.birth_length_cm;
+    if (value == null || String(value).trim() === "") normalized.birth_length_cm = null;
+    else {
+      const number = Number(value);
+      if (!Number.isFinite(number) || number <= 0) throw new Error("Birth length must be a positive number.");
+      normalized.birth_length_cm = number;
+    }
+  }
 
   for (const field of fields) {
     if (Object.prototype.hasOwnProperty.call(normalized, field)) {
@@ -407,7 +419,7 @@ export async function saveMonitoringLocal(
       if (previous) {
         await monitoringDB.queue.update(previous.uuid, {
           kind: "save",
-          data: normalizedData,
+          data: { ...previous.data, ...normalizedData },
         });
       } else {
         await monitoringDB.queue.add({
@@ -597,10 +609,10 @@ export async function syncMonitoring(userId) {
     // Parent child registrations must be synchronized first.
     const parent = await syncChildMutations(userId);
 
-    if (parent?.error) {
+    if (parent?.busy || parent?.error) {
       return {
         uploaded,
-        error: `Child Registration: ${parent.error}`,
+        error: `Child Registration: ${parent.error || "Sync already in progress"}`,
       };
     }
 
@@ -608,6 +620,7 @@ export async function syncMonitoring(userId) {
 
     for (const mutation of mutations) {
       try {
+        if (!(await monitoringDB.queue.get(mutation.uuid))) continue;
         const section = mutation.section;
 
         const [table] = sections[section] || [];
@@ -623,12 +636,16 @@ export async function syncMonitoring(userId) {
           );
 
           if (resolvedId) {
-            const { error } = await supabase
+            const childId = await serverChildId(mutation.childId);
+            const { data, error } = await supabase
               .from(table)
               .delete()
-              .eq("id", resolvedId);
+              .eq("id", resolvedId)
+              .eq("child_health_record_id", childId)
+              .select("id");
 
             if (error) throw error;
+            if (!data?.length) throw new Error("Record missing or deletion not permitted; verify before retrying.");
           }
         } else {
           const child_health_record_id =
@@ -666,6 +683,7 @@ export async function syncMonitoring(userId) {
                 child_health_record_id,
               })
               .eq("id", mutation.recordId)
+              .eq("child_health_record_id", child_health_record_id)
               .select("id");
 
             if (error) throw error;

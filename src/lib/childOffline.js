@@ -14,6 +14,16 @@ const uid = () => crypto.randomUUID();
 const asRelation = (v) => (Array.isArray(v) ? v[0] : v);
 const localId = (uuid) => `local:${uuid}`;
 
+// Normalize only supplied new fields; do not erase older records.
+function normalizeChildRecord(record) {
+  const result = { ...record };
+  for (const field of ["father_name", "family_philhealth_no", "allergies",
+    "family_cough_history", "family_disease_history"]) {
+    if (typeof result[field] === "string") result[field] = result[field].trim() || null;
+  }
+  return result;
+}
+
 export async function getCachedChildren(userId) {
   const snapshot = await childOfflineDB.snapshots.get(userKey(userId));
 
@@ -100,6 +110,7 @@ export async function queueChildMutation(userId, mutation) {
 
   const row = {
     ...mutation,
+    ...(mutation.record ? { record: normalizeChildRecord(mutation.record) } : {}),
     uuid,
     userId: userKey(userId),
     createdAt: Date.now(),
@@ -115,6 +126,7 @@ export async function queueRecordChange(
   recordId,
   record
 ) {
+  record = normalizeChildRecord(record);
   const key = userKey(userId);
 
   return childOfflineDB.transaction(
@@ -134,7 +146,7 @@ export async function queueRecordChange(
 
       if (existing) {
         await childOfflineDB.mutations.update(existing.uuid, {
-          record,
+          record: { ...existing.record, ...record },
           recordId: recordId || existing.recordId,
         });
 
@@ -320,7 +332,7 @@ let running = false;
 
 export async function syncChildMutations(userId) {
   if (running) {
-    return { busy: true };
+    return { busy: true, uploaded: 0, error: "Child registration sync already in progress." };
   }
 
   if (!navigator.onLine) {
@@ -340,6 +352,7 @@ export async function syncChildMutations(userId) {
 
     for (const m of rows) {
       try {
+        if (!(await childOfflineDB.mutations.get(m.uuid))) continue;
         if (m.kind === "create-child") {
           const { data: household, error: he } = await supabase
             .from("households")
@@ -391,6 +404,7 @@ export async function syncChildMutations(userId) {
               .from("child_health_records")
               .update(m.record)
               .eq("id", m.recordId)
+              .eq("resident_id", m.residentId)
               .select("id");
 
             if (error) throw error;
@@ -415,12 +429,17 @@ export async function syncChildMutations(userId) {
             if (error) throw error;
           }
         } else if (m.kind === "delete-record") {
-          const { error } = await supabase
+          const { data, error } = await supabase
             .from("child_health_records")
             .delete()
-            .eq("id", m.recordId);
+            .eq("id", m.recordId)
+            .eq("resident_id", m.residentId)
+            .select("id");
 
           if (error) throw error;
+          if (!data?.length) throw new Error("Record missing or deletion not permitted; verify before retrying.");
+        } else {
+          throw new Error("Unknown child registration operation.");
         }
 
         await childOfflineDB.mutations.delete(m.uuid);

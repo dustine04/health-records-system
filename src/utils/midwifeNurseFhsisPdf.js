@@ -89,6 +89,21 @@ const MATERNAL_SECTIONS = [
   ],
 ];
 
+const POSTPARTUM_FIELDS = [
+  ["mothers_monitored", "Mothers monitored (source count)"],
+  ["total_visits", "Total postpartum visits"],
+  ["reviewed_visits", "Reviewed visits"],
+  ["pending_visits", "Pending review"],
+  ["returned_visits", "Returned visits"],
+  ["scheduled_followups", "Mothers with scheduled follow-ups (source count)"],
+  ["overdue_followups", "Mothers with overdue follow-ups (source count)"],
+];
+
+const postpartumCount = (value) =>
+  value != null && value !== "" && typeof value !== "boolean" &&
+  Number.isSafeInteger(Number(value)) && Number(value) >= 0
+    ? Number(value) : "Not available";
+
 const FP_METHODS = [
   ["btl", "BTL"],
   ["coc", "COC"],
@@ -415,6 +430,20 @@ export async function downloadMidwifeNurseFhsisPdf({
   /* =======================================================
      FAMILY PLANNING
   ======================================================= */
+
+  heading("MATERNAL POSTPARTUM MONITORING (SUPPLEMENTARY)");
+  const pp = bhwTotals?.maternal_postpartum_indicators;
+  const available = Number(pp?.included_source_reports) > 0;
+  table(["Indicator", "Total"], POSTPARTUM_FIELDS.map(([key, label]) => [
+    label, available ? postpartumCount(pp[key]) : "Not available",
+  ]), { 0: { cellWidth: 185 } });
+  const postpartumNotes = [
+    available ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} reviewed BHW reports included.` : "Postpartum data unavailable in this report.",
+    ...(Number(pp?.excluded_source_reports) > 0 ? [`Incomplete coverage: ${pp.excluded_source_reports} source reports excluded.`] : []),
+    ...(Array.isArray(pp?.cutoff_dates) && pp.cutoff_dates.length ? [`Follow-up cutoffs: ${pp.cutoff_dates.join(", ")}.`] : []),
+    "Mother counts are summed source counts, not unique district patients. Review statuses reflect source generation.",
+  ];
+  table(["Postpartum reporting notes"], postpartumNotes.map(note => [note]));
 
   heading("FAMILY PLANNING INDICATORS");
 

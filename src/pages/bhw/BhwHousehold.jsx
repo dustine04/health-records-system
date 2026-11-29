@@ -14,7 +14,10 @@ import {
   CloudOff,
   Cloud,
   Clock3,
+  Download,
 } from "lucide-react";
+
+import { downloadBhwHouseholdPdf } from "../../lib/bhwHouseholdPdf";
 
 import DashboardLayout from "../../components/DashboardLayout";
 
@@ -203,6 +206,8 @@ function BhwHousehold() {
   const [loading, setLoading] = useState(true);
   const [residentsLoading, setResidentsLoading] = useState(false);
 
+  const [exporting, setExporting] = useState(false);
+  const exportLock = useRef(false);
   const [search, setSearch] = useState("");
 
   const [selectedHousehold, setSelectedHousehold] = useState(null);
@@ -905,6 +910,61 @@ function BhwHousehold() {
      VIEW HOUSEHOLD
   ===================================================== */
 
+  const exportHouseholds = async (householdId = null) => {
+    if (
+      !userId ||
+      user.role !== "bhw" ||
+      exportLock.current ||
+      loading ||
+      syncing
+    )
+      return;
+    if (
+      !window.confirm(
+        "This PDF contains confidential personal information. Export only for authorized health office use. Continue?",
+      )
+    )
+      return;
+    exportLock.current = true;
+    setExporting(true);
+    try {
+      const cache = await getHouseholdCache(userId);
+      const allowed = new Set(
+        (cache.areas || []).map((area) => String(area.id)),
+      );
+      const records = (cache.households || []).filter(
+        (h) =>
+          allowed.has(String(h.local_area_id)) &&
+          (householdId == null || String(h.id) === String(householdId)),
+      );
+      if (!records.length)
+        throw new Error("No households available in your assigned areas.");
+      for (const h of records) {
+        if (
+          !Array.isArray(cache.residents?.[String(h.id)]) &&
+          Number(h.resident_count) !== 0
+        ) {
+          throw new Error(
+            "Resident data is unavailable. Refresh households before exporting.",
+          );
+        }
+      }
+      await downloadBhwHouseholdPdf({
+        user,
+        households: records,
+        residents: cache.residents || {},
+        areas: cache.areas || [],
+        pending: cache.pending || 0,
+        cachedAt: cache.cachedAt,
+      });
+    } catch (error) {
+      alert(error.message || "Unable to export household report.");
+    } finally {
+      exportLock.current = false;
+      setExporting(false);
+    }
+  };
+
   const viewHousehold = async (household) => {
     setSelectedHousehold(household);
     setShowDetailsModal(true);
@@ -1238,15 +1298,26 @@ function BhwHousehold() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={openAddModal}
-            disabled={draftLoading || draftBusy}
-            className={buttonPrimary}
-          >
-            <Plus size={18} />
-            Add Household
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => exportHouseholds()}
+              disabled={exporting || loading || syncing || !households.length}
+              className={buttonSecondary}
+            >
+              <Download size={18} />{" "}
+              {exporting ? "Exporting..." : "Export All Households"}
+            </button>
+            <button
+              type="button"
+              onClick={openAddModal}
+              disabled={draftLoading || draftBusy}
+              className={buttonPrimary}
+            >
+              <Plus size={18} />
+              Add Household
+            </button>
+          </div>
         </div>
 
         {/* ASSIGNED AREAS */}
@@ -1382,6 +1453,16 @@ function BhwHousehold() {
                             <Eye size={17} />
                           </button>
 
+                          <button
+                            type="button"
+                            onClick={() => exportHouseholds(household.id)}
+                            disabled={exporting || loading || syncing}
+                            title="Export Household PDF"
+                            aria-label="Export Household PDF"
+                            className="rounded-lg p-2 text-teal-600 hover:bg-teal-50 disabled:opacity-50"
+                          >
+                            <Download size={17} />
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(household)}
@@ -1623,14 +1704,27 @@ function BhwHousehold() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={closeDetailsModal}
-                  className="rounded-lg p-2.5 hover:bg-gray-100"
-                  title="Close"
-                >
-                  <X size={22} />
-                </button>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => exportHouseholds(selectedHousehold.id)}
+                    disabled={
+                      exporting || loading || syncing || residentsLoading
+                    }
+                    className={buttonSecondary}
+                  >
+                    <Download size={17} />{" "}
+                    {exporting ? "Exporting..." : "Export PDF"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeDetailsModal}
+                    className="rounded-lg p-2.5 hover:bg-gray-100"
+                    title="Close"
+                  >
+                    <X size={22} />
+                  </button>
+                </div>
               </div>
 
               {/* CONTENT */}

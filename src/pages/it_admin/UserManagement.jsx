@@ -7,6 +7,8 @@ import {
   XCircle,
   AlertCircle,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 import DashboardLayout from "../../components/DashboardLayout";
@@ -42,6 +44,8 @@ export default function UserManagement() {
   const [success, setSuccess] = useState("");
 
   const [confirmUser, setConfirmUser] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // ==========================================
   // LOAD USERS, DISTRICTS, AND BARANGAYS
@@ -118,6 +122,23 @@ export default function UserManagement() {
       return matchesSearch && matchesRole && matchesStatus;
     });
   }, [users, search, role, status]);
+
+  // Pagination happens after search and filters so each page is consistent.
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const firstRow = (safePage - 1) * pageSize;
+  const paginatedUsers = useMemo(
+    () => filtered.slice(firstRow, firstRow + pageSize),
+    [filtered, firstRow, pageSize],
+  );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, role, status, pageSize]);
+
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, totalPages));
+  }, [totalPages]);
 
   // ==========================================
   // ACCOUNT STATISTICS
@@ -392,92 +413,95 @@ export default function UserManagement() {
               </thead>
 
               <tbody>
-                {filtered.map((user) => (
-                  <tr
-                    key={user.id}
-                    className="border-t border-slate-100 transition hover:bg-slate-50"
-                  >
-                    {/* NAME */}
-                    <td className="px-5 py-3 font-medium text-slate-800">
-                      {nameOf(user)}
-                    </td>
+                {!loading &&
+                  paginatedUsers.map((user) => (
+                    <tr
+                      key={user.id}
+                      className="border-t border-slate-100 transition hover:bg-slate-50"
+                    >
+                      {/* NAME */}
+                      <td className="px-5 py-3 font-medium text-slate-800">
+                        {nameOf(user)}
+                      </td>
 
-                    {/* USERNAME */}
-                    <td className="px-5 py-3 text-slate-600">
-                      {user.username}
-                    </td>
+                      {/* USERNAME */}
+                      <td className="px-5 py-3 text-slate-600">
+                        {user.username}
+                      </td>
 
-                    {/* ROLE */}
-                    <td className="px-5 py-3 text-slate-600">
-                      {ROLE_NAMES[user.role] || user.role}
-                    </td>
+                      {/* ROLE */}
+                      <td className="px-5 py-3 text-slate-600">
+                        {ROLE_NAMES[user.role] || user.role}
+                      </td>
 
-                    {/* STATUS */}
-                    <td className="px-5 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${
-                          user.is_active
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-red-50 text-red-700"
-                        }`}
-                      >
-                        {user.is_active ? "Active" : "Inactive"}
-                      </span>
-                    </td>
+                      {/* STATUS */}
+                      <td className="px-5 py-3">
+                        <span
+                          className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${
+                            user.is_active
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-red-50 text-red-700"
+                          }`}
+                        >
+                          {user.is_active ? "Active" : "Inactive"}
+                        </span>
+                      </td>
 
-                    {/* DISTRICT */}
-                    <td className="px-5 py-3 text-slate-600">
-                      {districts[user.district_id] || "—"}
-                    </td>
+                      {/* DISTRICT */}
+                      <td className="px-5 py-3 text-slate-600">
+                        {districts[user.district_id] || "—"}
+                      </td>
 
-                    {/* BARANGAY */}
-                    <td className="px-5 py-3 text-slate-600">
-                      {barangays[user.barangay_id] || "—"}
-                    </td>
+                      {/* BARANGAY */}
+                      <td className="px-5 py-3 text-slate-600">
+                        {barangays[user.barangay_id] || "—"}
+                      </td>
 
-                    {/* REGISTERED */}
-                    <td className="whitespace-nowrap px-5 py-3 text-slate-600">
-                      {user.created_at
-                        ? new Date(user.created_at).toLocaleDateString("en-PH")
-                        : "—"}
-                    </td>
+                      {/* REGISTERED */}
+                      <td className="whitespace-nowrap px-5 py-3 text-slate-600">
+                        {user.created_at
+                          ? new Date(user.created_at).toLocaleDateString(
+                              "en-PH",
+                            )
+                          : "—"}
+                      </td>
 
-                    {/* ACTIVATE / DEACTIVATE */}
-                    <td className="px-5 py-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setError("");
-                          setSuccess("");
-                          setConfirmUser(user);
-                        }}
-                        disabled={updatingId !== null}
-                        className={`inline-flex min-w-[110px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                          user.is_active
-                            ? "bg-red-600 hover:bg-red-700"
-                            : "bg-emerald-600 hover:bg-emerald-700"
-                        }`}
-                      >
-                        {updatingId === user.id ? (
-                          <>
-                            <Loader2 size={14} className="animate-spin" />
-                            Updating
-                          </>
-                        ) : user.is_active ? (
-                          <>
-                            <XCircle size={14} />
-                            Deactivate
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 size={14} />
-                            Activate
-                          </>
-                        )}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      {/* ACTIVATE / DEACTIVATE */}
+                      <td className="px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError("");
+                            setSuccess("");
+                            setConfirmUser(user);
+                          }}
+                          disabled={updatingId !== null}
+                          className={`inline-flex min-w-[110px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                            user.is_active
+                              ? "bg-red-600 hover:bg-red-700"
+                              : "bg-emerald-600 hover:bg-emerald-700"
+                          }`}
+                        >
+                          {updatingId === user.id ? (
+                            <>
+                              <Loader2 size={14} className="animate-spin" />
+                              Updating
+                            </>
+                          ) : user.is_active ? (
+                            <>
+                              <XCircle size={14} />
+                              Deactivate
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 size={14} />
+                              Activate
+                            </>
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
 
                 {!loading && filtered.length === 0 && (
                   <tr>
@@ -500,6 +524,77 @@ export default function UserManagement() {
               </tbody>
             </table>
           </div>
+
+          {/* PAGINATION */}
+          {!loading && (
+            <div className="flex flex-col gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+                <span>
+                  {filtered.length === 0
+                    ? "Showing 0 accounts"
+                    : `Showing ${firstRow + 1}–${Math.min(firstRow + pageSize, filtered.length)} of ${filtered.length} accounts`}
+                </span>
+                <label className="inline-flex items-center gap-2">
+                  Rows per page
+                  <select
+                    aria-label="Rows per page"
+                    value={pageSize}
+                    onChange={(event) =>
+                      setPageSize(Number(event.target.value))
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm"
+                  >
+                    {[10, 20, 50, 100].map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(1)}
+                  disabled={safePage === 1}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  First
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                  disabled={safePage === 1}
+                  aria-label="Previous page"
+                  className="rounded-lg border border-slate-200 p-2 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronLeft size={17} />
+                </button>
+                <span className="px-2 text-sm text-slate-600">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCurrentPage(Math.min(totalPages, safePage + 1))
+                  }
+                  disabled={safePage === totalPages}
+                  aria-label="Next page"
+                  className="rounded-lg border border-slate-200 p-2 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronRight size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage(totalPages)}
+                  disabled={safePage === totalPages}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Last
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* CONFIRMATION MODAL */}

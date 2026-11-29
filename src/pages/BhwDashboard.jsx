@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Users,
@@ -47,12 +47,14 @@ const CLOSED_PREGNANCY_STATUSES = [
 ];
 
 const getLocalDate = () => {
-  const date = new Date();
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const part = (type) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
 };
 
 const formatDate = (dateString) => {
@@ -190,13 +192,26 @@ export default function BhwDashboard() {
 
   const [missedHomeVisits, setMissedHomeVisits] = useState([]);
   const [scheduledHomeVisits, setScheduledHomeVisits] = useState([]);
-  const [missedAncVisits, setMissedAncVisits] = useState([]);
+  const [ancAppointments, setAncAppointments] = useState([]);
+  const [ancFilter, setAncFilter] = useState("all");
+  const missedAncVisits = useMemo(
+    () => ancAppointments.filter((v) => v.status === "missed"),
+    [ancAppointments],
+  );
   const [smsLogs, setSmsLogs] = useState([]);
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsError, setSmsError] = useState("");
   const [smsSuccess, setSmsSuccess] = useState("");
   const [smsTarget, setSmsTarget] = useState(null);
   const [smsSending, setSmsSending] = useState(false);
+  const [smsFeedback, setSmsFeedback] = useState("");
+  const [recipientConfirmed, setRecipientConfirmed] = useState(false);
+  const smsLock = useRef(false);
+  const openSms = (visit) => {
+    setSmsFeedback("");
+    setRecipientConfirmed(false);
+    setSmsTarget(visit);
+  };
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [readNotificationIds, setReadNotificationIds] = useState([]);
   const [recentReports, setRecentReports] = useState([]);
@@ -208,7 +223,7 @@ export default function BhwDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
-  const today = useMemo(() => getLocalDate(), []);
+  const today = getLocalDate();
 
   const loadSmsHistory = useCallback(async (pregnancyIds) => {
     setSmsLoading(true);
@@ -228,13 +243,13 @@ export default function BhwDashboard() {
           },
         );
         if (requestError) throw requestError;
-        if (data?.error) throw new Error(data.error);
+        if (!data?.success)
+          throw new Error(data?.error || "SMS history unavailable.");
         allLogs.push(...(data?.logs || []));
       }
       setSmsLogs(allLogs);
     } catch (err) {
       console.error("BHW SMS history error:", err);
-      setSmsLogs([]);
       setSmsError(err?.message || "Unable to check SMS reminders.");
     } finally {
       setSmsLoading(false);
@@ -246,6 +261,7 @@ export default function BhwDashboard() {
       const matches = smsLogs.filter(
         (log) =>
           String(log.pregnant_woman_id) === String(visit.pregnancyId) &&
+          String(log.anc_visit_id) === String(visit.ancVisitId) &&
           String(log.scheduled_date || "").slice(0, 10) === visit.nextVisitDate,
       );
       return (
@@ -259,9 +275,20 @@ export default function BhwDashboard() {
   );
 
   const sendManualSms = useCallback(async () => {
-    if (!smsTarget || smsSending) return;
+    if (
+      !smsTarget ||
+      smsTarget.status !== "missed" ||
+      smsLock.current ||
+      !recipientConfirmed ||
+      smsLoading ||
+      smsError ||
+      smsLogFor(smsTarget)
+    )
+      return;
+    smsLock.current = true;
     setSmsSending(true);
-    setSmsError("");
+    setSmsFeedback("");
+    setSmsSuccess("");
     try {
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token)
@@ -270,13 +297,17 @@ export default function BhwDashboard() {
         "send-missed-anc-sms-manual",
         {
           headers: { "x-mchms-session": token },
-          body: { pregnancy_id: smsTarget.pregnancyId },
+          body: {
+            pregnancy_id: smsTarget.pregnancyId,
+            anc_visit_id: smsTarget.ancVisitId,
+            scheduled_date: smsTarget.nextVisitDate,
+          },
         },
       );
       if (requestError) {
         const details = await requestError.context?.json?.().catch(() => null);
         throw new Error(
-          details?.message || details?.error || requestError.message,
+          `${requestError.context?.status ? `HTTP ${requestError.context.status}: ` : ""}${details?.error || details?.message || requestError.message}`,
         );
       }
       if (!data?.success || data?.sent !== 1)
@@ -292,18 +323,26 @@ export default function BhwDashboard() {
         },
         ...previous,
       ]);
-      setSmsSuccess(
-        `SMS reminder successfully submitted for ${smsTarget.residentName}.`,
-      );
+      setSmsSuccess(`SMS reminder accepted for ${smsTarget.residentName}.`);
       setSmsTarget(null);
       // Refresh authoritative records across the BHW's ANC appointments.
       await loadSmsHistory(missedAncVisits.map((visit) => visit.pregnancyId));
     } catch (err) {
-      setSmsError(err?.message || "Unable to send SMS reminder.");
+      setSmsFeedback(err?.message || "Unable to send SMS reminder.");
+      await loadSmsHistory(missedAncVisits.map((visit) => visit.pregnancyId));
     } finally {
+      smsLock.current = false;
       setSmsSending(false);
     }
-  }, [smsTarget, smsSending, missedAncVisits, loadSmsHistory]);
+  }, [
+    smsTarget,
+    recipientConfirmed,
+    smsLoading,
+    smsError,
+    smsLogFor,
+    missedAncVisits,
+    loadSmsHistory,
+  ]);
 
   const loadDashboard = useCallback(
     async (currentUser, isRefresh = false) => {
@@ -321,6 +360,9 @@ export default function BhwDashboard() {
       }
 
       setError("");
+      setAncAppointments([]);
+      setSmsLogs([]);
+      setSmsTarget(null);
 
       try {
         // 1. Load active area assignments.
@@ -440,17 +482,13 @@ export default function BhwDashboard() {
         setResidents(residentRows);
 
         // 4. Load pregnancy records for residents in assigned areas.
-        const femaleResidentIds = residentRows
-          .filter(
-            (resident) => String(resident.sex || "").toLowerCase() === "female",
-          )
-          .map((resident) => resident.id);
+        const femaleResidentIds = residentRows.map((resident) => resident.id);
 
         if (femaleResidentIds.length > 0) {
           const { data: pregnancyData, error: pregnanciesError } =
             await supabase
               .from("pregnant_women")
-              .select("id, resident_id, status")
+              .select("id, resident_id, status, date_of_delivery")
               .in("resident_id", femaleResidentIds)
               .order("created_at", { ascending: false });
 
@@ -459,7 +497,10 @@ export default function BhwDashboard() {
           pregnancyRows = (pregnancyData || []).filter((pregnancy) => {
             const status = String(pregnancy.status || "active").toLowerCase();
 
-            return !CLOSED_PREGNANCY_STATUSES.includes(status);
+            return (
+              !pregnancy.date_of_delivery &&
+              ["active", "for_review", "high_risk", "referred"].includes(status)
+            );
           });
         }
 
@@ -546,16 +587,21 @@ export default function BhwDashboard() {
         if (pregnancyIds.length > 0) {
           // Fetch in batches to avoid excessively large IN filters.
           for (let i = 0; i < pregnancyIds.length; i += 500) {
-            const { data: visitsData, error: ancError } = await supabase
-              .from("pregnant_woman_visits")
-              .select(
-                "id, pregnant_woman_id, visit_number, visit_date, next_visit_date",
-              )
-              .in("pregnant_woman_id", pregnancyIds.slice(i, i + 500))
-              .order("visit_number", { ascending: false })
-              .order("visit_date", { ascending: false });
-            if (ancError) throw ancError;
-            ancRows.push(...(visitsData || []));
+            for (let offset = 0; ; offset += 500) {
+              const { data: visitsData, error: ancError } = await supabase
+                .from("pregnant_woman_visits")
+                .select(
+                  "id, pregnant_woman_id, visit_number, visit_date, next_visit_date",
+                )
+                .in("pregnant_woman_id", pregnancyIds.slice(i, i + 500))
+                .order("visit_date", { ascending: false, nullsFirst: false })
+                .order("visit_number", { ascending: false, nullsFirst: false })
+                .order("id", { ascending: false })
+                .range(offset, offset + 499);
+              if (ancError) throw ancError;
+              ancRows.push(...(visitsData || []));
+              if ((visitsData || []).length < 500) break;
+            }
           }
         }
         const latestAncByPregnancy = new Map();
@@ -564,20 +610,35 @@ export default function BhwDashboard() {
             latestAncByPregnancy.set(String(visit.pregnant_woman_id), visit);
           }
         }
-        const overdueAnc = pregnancyRows
+        const appointments = pregnancyRows
           .map((pregnancy) => {
             const anc = latestAncByPregnancy.get(String(pregnancy.id));
             const due = String(anc?.next_visit_date || "").slice(0, 10);
             const visitDate = String(anc?.visit_date || "").slice(0, 10);
-            if (!due || due >= today || (visitDate && visitDate >= due))
-              return null;
+            const days = due
+              ? Math.round((Date.parse(due) - Date.parse(today)) / 86400000)
+              : null;
+            const status = !due
+              ? "none"
+              : !visitDate || !Number.isFinite(days) || visitDate >= due
+                ? "invalid"
+                : days < 0
+                  ? "missed"
+                  : days === 0
+                    ? "today"
+                    : days <= 7
+                      ? "upcoming"
+                      : "scheduled";
             const resident = residentById.get(String(pregnancy.resident_id));
             if (!resident) return null;
             const household = getRelation(resident.households);
             const area = getRelation(household?.local_areas);
             return {
               pregnancyId: pregnancy.id,
-              ancVisitId: anc.id,
+              ancVisitId: anc?.id,
+              visitDate,
+              status,
+              daysUntil: days,
               residentName: getResidentName(resident),
               nextVisitDate: due,
               daysOverdue: getDaysOverdue(due),
@@ -587,8 +648,12 @@ export default function BhwDashboard() {
           })
           .filter(Boolean)
           .sort((a, b) => b.daysOverdue - a.daysOverdue);
-        setMissedAncVisits(overdueAnc);
-        await loadSmsHistory(overdueAnc.map((v) => v.pregnancyId));
+        setAncAppointments(appointments);
+        await loadSmsHistory(
+          appointments
+            .filter((v) => v.status === "missed")
+            .map((v) => v.pregnancyId),
+        );
 
         // 8. Load this BHW's monthly reports.
         // The dashboard no longer queries health_records or submissions.
@@ -655,7 +720,7 @@ export default function BhwDashboard() {
     try {
       const parsedUser = JSON.parse(storedUser);
 
-      if (!parsedUser?.id) {
+      if (!parsedUser?.id || parsedUser.role !== "bhw") {
         setError("Your saved user session is invalid. Please log in again.");
         setLoading(false);
         return;
@@ -711,7 +776,7 @@ export default function BhwDashboard() {
         ),
     );
 
-    return selected
+    const homeNotices = selected
       .map((visit) => {
         const due = new Date(`${visit.nextVisitDate}T00:00:00`);
         const days = Math.round((due.getTime() - day.getTime()) / 86400000);
@@ -741,7 +806,37 @@ export default function BhwDashboard() {
           a.priority - b.priority ||
           a.nextVisitDate.localeCompare(b.nextVisitDate),
       );
-  }, [scheduledHomeVisits, selectedAreaId, assignedAreas]);
+    return [
+      ...homeNotices,
+      ...ancAppointments
+        .filter((v) => ["missed", "today", "upcoming"].includes(v.status))
+        .filter(
+          (v) => selectedAreaId === "all" || v.localAreaId === selectedAreaId,
+        )
+        .map((v) => ({
+          ...v,
+          id: `anc-${v.ancVisitId}-${v.nextVisitDate}`,
+          priority: v.status === "missed" ? 0 : v.status === "today" ? 1 : 2,
+          title:
+            v.status === "missed"
+              ? "Missed ANC check-up"
+              : v.status === "today"
+                ? "ANC due today"
+                : "Upcoming ANC check-up",
+          description:
+            v.status === "missed"
+              ? `${v.daysOverdue} day(s) overdue`
+              : v.status === "today"
+                ? "Scheduled for today"
+                : `Due in ${v.daysUntil} day(s)`,
+          isAnc: true,
+        })),
+    ].sort(
+      (a, b) =>
+        a.priority - b.priority ||
+        a.nextVisitDate.localeCompare(b.nextVisitDate),
+    );
+  }, [scheduledHomeVisits, ancAppointments, selectedAreaId, assignedAreas]);
 
   const unreadNotifications = notifications.filter(
     (item) => !readNotificationIds.includes(item.id),
@@ -911,6 +1006,11 @@ export default function BhwDashboard() {
   return (
     <DashboardLayout>
       <div className="space-y-6 pb-8">
+        <PostpartumDashboardPanel
+          user={user}
+          refreshSignal={refreshing}
+          areaFilter={selectedAreaId}
+        />
         {/* Dashboard heading */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -1041,6 +1141,32 @@ export default function BhwDashboard() {
                                     {notice.description}
                                   </p>
                                   <div className="mt-3 flex flex-wrap items-center gap-4">
+                                    {notice.isAnc &&
+                                      notice.status === "missed" &&
+                                      (smsLogFor(notice) ? (
+                                        <span className="text-xs text-gray-600">
+                                          Reminder{" "}
+                                          {smsLogFor(notice).status === "sent"
+                                            ? "accepted"
+                                            : "recorded"}
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            smsLoading ||
+                                            !!smsError ||
+                                            smsSending
+                                          }
+                                          onClick={() => {
+                                            setNotificationOpen(false);
+                                            openSms(notice);
+                                          }}
+                                          className="text-sm font-semibold text-blue-700 disabled:opacity-50"
+                                        >
+                                          Send SMS
+                                        </button>
+                                      ))}
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1519,7 +1645,7 @@ export default function BhwDashboard() {
 
               <div>
                 <h2 className="text-lg font-bold text-gray-900">
-                  Missed / Overdue Pregnancy Follow-ups
+                  Missed / Overdue BHW Home Visits
                 </h2>
 
                 <p className="mt-1 text-sm text-gray-500">
@@ -1667,14 +1793,44 @@ export default function BhwDashboard() {
               </div>
               <div>
                 <h2 className="text-lg font-bold text-gray-900">
-                  Missed ANC Check-ups
+                  ANC Check-up Monitoring
                 </h2>
                 <p className="mt-1 text-sm text-gray-500">
-                  Check reminder status for pregnant residents in your assigned
-                  areas.
+                  Send SMS reminders and check reminder status for pregnant
+                  residents in your assigned areas.
                 </p>
               </div>
             </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6">
+            {[
+              ["all", "All pregnancies"],
+              ["missed", "Missed ANC"],
+              ["today", "Due today"],
+              ["upcoming", "Next 7 days"],
+              ["scheduled", "Scheduled"],
+              ["none", "No schedule"],
+              ["invalid", "Invalid schedule"],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setAncFilter(key)}
+                className={`rounded-xl border p-3 text-left ${ancFilter === key ? "border-blue-500 bg-blue-50" : "border-gray-200"}`}
+              >
+                <span className="block text-xs text-gray-600">{label}</span>
+                <strong className="text-xl">
+                  {
+                    ancAppointments.filter(
+                      (v) =>
+                        (selectedAreaId === "all" ||
+                          v.localAreaId === selectedAreaId) &&
+                        (key === "all" || v.status === key),
+                    ).length
+                  }
+                </strong>
+              </button>
+            ))}
           </div>
           {smsSuccess && (
             <div
@@ -1700,15 +1856,29 @@ export default function BhwDashboard() {
               className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
             >
               {smsError}
+              <button
+                type="button"
+                className="ml-2 underline"
+                onClick={() =>
+                  loadSmsHistory(missedAncVisits.map((v) => v.pregnancyId))
+                }
+              >
+                Refresh SMS history
+              </button>
             </div>
           )}
           {loading ? (
             <p className="px-5 py-10 text-center text-sm text-gray-500">
               Loading ANC appointments...
             </p>
-          ) : missedAncVisits.length === 0 ? (
+          ) : !ancAppointments.some(
+              (v) =>
+                (selectedAreaId === "all" ||
+                  v.localAreaId === selectedAreaId) &&
+                (ancFilter === "all" || v.status === ancFilter),
+            ) ? (
             <p className="px-5 py-10 text-center text-sm text-gray-500">
-              No missed ANC appointments found in your assigned areas.
+              No ANC records match the selected filter.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -1716,17 +1886,18 @@ export default function BhwDashboard() {
                 <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
                   <tr>
                     <th className="px-5 py-3">Pregnant Resident</th>
-                    <th className="px-5 py-3">Missed ANC Date</th>
+                    <th className="px-5 py-3">Latest ANC / Next Check-up</th>
                     <th className="px-5 py-3">SMS Reminder</th>
                     <th className="px-5 py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {missedAncVisits
+                  {ancAppointments
                     .filter(
                       (v) =>
-                        selectedAreaId === "all" ||
-                        v.localAreaId === selectedAreaId,
+                        (selectedAreaId === "all" ||
+                          v.localAreaId === selectedAreaId) &&
+                        (ancFilter === "all" || v.status === ancFilter),
                     )
                     .map((visit) => {
                       const log = smsLogFor(visit);
@@ -1742,13 +1913,33 @@ export default function BhwDashboard() {
                             </p>
                           </td>
                           <td className="px-5 py-4">
-                            {formatDate(visit.nextVisitDate)}
-                            <p className="text-xs text-rose-600">
-                              {visit.daysOverdue} days overdue
+                            <p>Last ANC: {formatDate(visit.visitDate)}</p>
+                            <p>Next: {formatDate(visit.nextVisitDate)}</p>
+                            <p
+                              className={
+                                visit.status === "missed"
+                                  ? "text-xs text-rose-600"
+                                  : "text-xs text-gray-600"
+                              }
+                            >
+                              {
+                                {
+                                  missed: `${visit.daysOverdue} days overdue`,
+                                  today: "Due today",
+                                  upcoming: "Upcoming",
+                                  scheduled: "Scheduled",
+                                  none: "No schedule",
+                                  invalid: "Invalid schedule",
+                                }[visit.status]
+                              }
                             </p>
                           </td>
                           <td className="px-5 py-4">
-                            {smsLoading ? (
+                            {visit.status !== "missed" ? (
+                              <span className="text-gray-500">
+                                Not applicable
+                              </span>
+                            ) : smsLoading ? (
                               <span className="text-gray-500">Checking...</span>
                             ) : smsError ? (
                               <span className="text-amber-700">
@@ -1756,12 +1947,12 @@ export default function BhwDashboard() {
                               </span>
                             ) : sent ? (
                               <span className="font-semibold text-emerald-700">
-                                SMS sent
+                                SMS accepted
                               </span>
                             ) : log ? (
                               <span className="text-amber-700">
                                 {log.status === "failed"
-                                  ? "Previous attempt failed"
+                                  ? "Previous attempt failed — verify before retry"
                                   : "Reminder recorded"}
                               </span>
                             ) : (
@@ -1769,15 +1960,19 @@ export default function BhwDashboard() {
                             )}
                           </td>
                           <td className="px-5 py-4 text-right">
-                            {!smsLoading && !smsError && !log && (
-                              <button
-                                type="button"
-                                onClick={() => setSmsTarget(visit)}
-                                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 font-semibold text-white hover:bg-blue-700"
-                              >
-                                <Send size={14} /> Send SMS
-                              </button>
-                            )}
+                            {visit.status === "missed" &&
+                              !smsLoading &&
+                              !smsError &&
+                              !log && (
+                                <button
+                                  type="button"
+                                  disabled={smsSending || refreshing || !!error}
+                                  onClick={() => openSms(visit)}
+                                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 font-semibold text-white hover:bg-blue-700"
+                                >
+                                  <Send size={14} /> Send SMS
+                                </button>
+                              )}
                           </td>
                         </tr>
                       );
@@ -1808,6 +2003,34 @@ export default function BhwDashboard() {
                 The SMS will be sent to the mobile number saved in the
                 resident's record.
               </p>
+              {smsFeedback && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700"
+                >
+                  {smsFeedback}
+                </p>
+              )}
+              {smsError && (
+                <p role="alert" className="mt-2 text-sm text-amber-700">
+                  {smsError}
+                </p>
+              )}
+              {smsLogFor(smsTarget) && (
+                <p className="mt-2 text-sm text-amber-700">
+                  A reminder is already recorded. Do not resend.
+                </p>
+              )}
+              <label className="mt-4 flex items-start gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={recipientConfirmed}
+                  disabled={smsSending}
+                  onChange={(e) => setRecipientConfirmed(e.target.checked)}
+                />{" "}
+                I confirm that the resident has authorized reminders to the
+                saved mobile number.
+              </label>
               <div className="mt-6 flex justify-end gap-3">
                 <button
                   type="button"
@@ -1819,7 +2042,15 @@ export default function BhwDashboard() {
                 </button>
                 <button
                   type="button"
-                  disabled={smsSending}
+                  disabled={
+                    smsSending ||
+                    !recipientConfirmed ||
+                    smsLoading ||
+                    !!smsError ||
+                    !!smsLogFor(smsTarget) ||
+                    refreshing ||
+                    !!error
+                  }
                   onClick={sendManualSms}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
@@ -1976,5 +2207,216 @@ export default function BhwDashboard() {
         </div>
       </div>
     </DashboardLayout>
+  );
+}
+
+function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [filter, setFilter] = useState("alerts");
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    async function load() {
+      setBusy(true);
+      setError("");
+      setRows([]);
+      try {
+        const token = sessionStorage.getItem("mchms_session_token");
+        if (!token) throw new Error("Please sign in again.");
+        if (!navigator.onLine)
+          throw new Error(
+            "Offline: postpartum notifications require a connection.",
+          );
+        const { data, error } = await supabase.rpc(
+          "mchms_postpartum_dashboard",
+          { p_token: token },
+        );
+        if (error) throw error;
+        if (!Array.isArray(data))
+          throw new Error("Unexpected dashboard response.");
+        if (!cancelled) setRows(data);
+      } catch (err) {
+        if (!cancelled)
+          setError(err.message || "Postpartum notifications unavailable.");
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    }
+    load();
+    const reload = () => setRevision((v) => v + 1);
+    window.addEventListener("online", reload);
+    window.addEventListener("offline", reload);
+    window.addEventListener("focus", reload);
+    const timer = window.setInterval(reload, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", reload);
+      window.removeEventListener("offline", reload);
+      window.removeEventListener("focus", reload);
+    };
+  }, [user?.id, user?.role, user?.district_id, revision, refreshSignal]);
+  const scoped = rows.filter(
+    (r) => areaFilter === "all" || String(r.area_id) === String(areaFilter),
+  );
+  const review = user?.role !== "nurse";
+  const cards = [
+    [
+      "all",
+      "Mothers with completed pregnancies",
+      new Set(scoped.map((r) => r.resident_id)).size,
+    ],
+    [
+      "missed",
+      "Missed visits",
+      scoped.filter((r) => r.schedule === "missed").length,
+    ],
+    ["today", "Due today", scoped.filter((r) => r.schedule === "today").length],
+    [
+      "upcoming",
+      "Upcoming (7 days)",
+      scoped.filter((r) => r.schedule === "upcoming").length,
+    ],
+    ...(review
+      ? [
+          [
+            "pending",
+            "Pending review records",
+            scoped.reduce((n, r) => n + Number(r.pending), 0),
+          ],
+          [
+            "returned",
+            "Returned records",
+            scoped.reduce((n, r) => n + Number(r.returned), 0),
+          ],
+        ]
+      : []),
+  ];
+  const visible = scoped.filter(
+    (r) =>
+      filter === "all" ||
+      (filter === "alerts"
+        ? ["missed", "today", "upcoming"].includes(r.schedule) ||
+          (review && (r.pending > 0 || r.returned > 0))
+        : filter === "pending" || filter === "returned"
+          ? review && r[filter] > 0
+          : r.schedule === filter),
+  );
+  return (
+    <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-gray-900">
+            Postpartum notifications
+          </h2>
+          <p className="text-sm text-gray-500">
+            Latest recorded follow-up per completed pregnancy · server-confirmed
+            records
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setRevision((v) => v + 1)}
+          className="rounded-lg border px-3 py-2 text-sm"
+        >
+          Refresh postpartum
+        </button>
+      </div>
+      {busy ? (
+        <p className="mt-4 text-sm">Loading postpartum records…</p>
+      ) : error ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800"
+        >
+          {error}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
+            {cards.map(([key, label, count]) => (
+              <button
+                type="button"
+                key={key}
+                onClick={() => setFilter(key)}
+                aria-pressed={filter === key}
+                className={`rounded-xl border p-3 text-left ${filter === key ? "border-teal-600 bg-teal-50" : "border-gray-200"}`}
+              >
+                <div className="text-2xl font-bold text-gray-900">{count}</div>
+                <div className="text-xs text-gray-600">{label}</div>
+              </button>
+            ))}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setFilter("alerts")}
+              className="text-sm font-semibold text-teal-700"
+            >
+              Show all alerts
+            </button>
+            <a
+              href="/dashboard/bhw/pregnant-monitoring"
+              className="text-sm font-semibold text-teal-700"
+            >
+              Open pregnancy monitoring
+            </a>
+          </div>
+          <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
+            {visible.length === 0 ? (
+              <p className="text-sm text-gray-500">No matching records.</p>
+            ) : (
+              visible.map((r) => (
+                <div
+                  key={r.pregnancy_id}
+                  className="rounded-lg border p-3 text-sm"
+                >
+                  <div className="font-semibold text-gray-900">
+                    {r.name || "Unnamed resident"}
+                  </div>
+                  <div className="text-xs text-gray-500">
+                    {r.barangay} · {r.area} · Pregnancy #{r.pregnancy_id}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <span
+                      className={
+                        r.schedule === "missed"
+                          ? "text-red-700"
+                          : "text-gray-700"
+                      }
+                    >
+                      {
+                        {
+                          missed: "Missed visit",
+                          today: "Due today",
+                          upcoming: "Upcoming",
+                          scheduled: "Scheduled",
+                          none: "No follow-up scheduled",
+                        }[r.schedule]
+                      }{" "}
+                      {r.next_visit_date || ""}
+                    </span>
+                    {review && r.pending > 0 && (
+                      <span className="text-amber-700">
+                        {r.pending} pending review
+                      </span>
+                    )}
+                    {review && r.returned > 0 && (
+                      <span className="text-red-700">
+                        {r.returned} returned
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+    </section>
   );
 }

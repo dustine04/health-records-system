@@ -105,6 +105,9 @@ const PREGNANCY_COLORS = {
   inactive: "#9ca3af",
 };
 
+// Temporarily disabled: BHW is responsible for missed ANC SMS reminders.
+const MIDWIFE_ANC_SMS_ENABLED = false;
+
 const ANC_COLORS = {
   missed: "#dc2626",
   today: "#f97316",
@@ -334,7 +337,7 @@ function MidwifeDashboard() {
   const [smsSuccess, setSmsSuccess] = useState("");
 
   const submitManualSms = async () => {
-    if (!smsTarget || smsSending) return;
+    if (!MIDWIFE_ANC_SMS_ENABLED || !smsTarget || smsSending) return;
     setSmsSending(true);
     setSmsFeedback("");
     setSmsSuccess("");
@@ -1372,6 +1375,7 @@ function MidwifeDashboard() {
   return (
     <DashboardLayout>
       <div className="space-y-6 pb-8">
+        <PostpartumDashboardPanel user={user} refreshSignal={lastUpdated} />
         {/* HEADER */}
         <section className="relative z-30 overflow-visible rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-cyan-700 p-6 text-white shadow-sm sm:p-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
@@ -2076,7 +2080,7 @@ function MidwifeDashboard() {
         </section>
 
         {/* SMS feedback stays visible without the technical SMS summary panel. */}
-        {(smsSuccess || smsFeedback) && (
+        {MIDWIFE_ANC_SMS_ENABLED && (smsSuccess || smsFeedback) && (
           <div
             className="fixed right-4 top-20 z-[190] w-[min(26rem,calc(100vw-2rem))]"
             role={smsFeedback ? "alert" : "status"}
@@ -2107,7 +2111,7 @@ function MidwifeDashboard() {
           </div>
         )}
 
-        {smsTarget && (
+        {MIDWIFE_ANC_SMS_ENABLED && smsTarget && (
           <div
             className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 p-4"
             role="dialog"
@@ -2702,12 +2706,14 @@ function MidwifeDashboard() {
                               </span>
                             ) : (
                               <span className="font-semibold text-gray-500">
-                                Not sent
+                                Not sent — BHW responsible
                               </span>
                             )}
                           </td>
                           <td className="whitespace-nowrap px-5 py-4 text-right">
-                            {checkup.key === "missed" &&
+                            {/* Pregnancy SMS sending is temporarily disabled for Midwives. */}
+                            {MIDWIFE_ANC_SMS_ENABLED &&
+                              checkup.key === "missed" &&
                               !smsLoading &&
                               !smsError &&
                               !smsLogFor(pregnancy) && (
@@ -3057,3 +3063,214 @@ function EmptyChart({ message }) {
 }
 
 export default MidwifeDashboard;
+
+function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [filter, setFilter] = useState("alerts");
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    async function load() {
+      setBusy(true);
+      setError("");
+      setRows([]);
+      try {
+        const token = sessionStorage.getItem("mchms_session_token");
+        if (!token) throw new Error("Please sign in again.");
+        if (!navigator.onLine)
+          throw new Error(
+            "Offline: postpartum notifications require a connection.",
+          );
+        const { data, error } = await supabase.rpc(
+          "mchms_postpartum_dashboard",
+          { p_token: token },
+        );
+        if (error) throw error;
+        if (!Array.isArray(data))
+          throw new Error("Unexpected dashboard response.");
+        if (!cancelled) setRows(data);
+      } catch (err) {
+        if (!cancelled)
+          setError(err.message || "Postpartum notifications unavailable.");
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    }
+    load();
+    const reload = () => setRevision((v) => v + 1);
+    window.addEventListener("online", reload);
+    window.addEventListener("offline", reload);
+    window.addEventListener("focus", reload);
+    const timer = window.setInterval(reload, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", reload);
+      window.removeEventListener("offline", reload);
+      window.removeEventListener("focus", reload);
+    };
+  }, [user?.id, user?.role, user?.district_id, revision, refreshSignal]);
+  const scoped = rows.filter(
+    (r) => areaFilter === "all" || String(r.area_id) === String(areaFilter),
+  );
+  const review = user?.role !== "nurse";
+  const cards = [
+    [
+      "all",
+      "Mothers with completed pregnancies",
+      new Set(scoped.map((r) => r.resident_id)).size,
+    ],
+    [
+      "missed",
+      "Missed visits",
+      scoped.filter((r) => r.schedule === "missed").length,
+    ],
+    ["today", "Due today", scoped.filter((r) => r.schedule === "today").length],
+    [
+      "upcoming",
+      "Upcoming (7 days)",
+      scoped.filter((r) => r.schedule === "upcoming").length,
+    ],
+    ...(review
+      ? [
+          [
+            "pending",
+            "Pending review records",
+            scoped.reduce((n, r) => n + Number(r.pending), 0),
+          ],
+          [
+            "returned",
+            "Returned records",
+            scoped.reduce((n, r) => n + Number(r.returned), 0),
+          ],
+        ]
+      : []),
+  ];
+  const visible = scoped.filter(
+    (r) =>
+      filter === "all" ||
+      (filter === "alerts"
+        ? ["missed", "today", "upcoming"].includes(r.schedule) ||
+          (review && (r.pending > 0 || r.returned > 0))
+        : filter === "pending" || filter === "returned"
+          ? review && r[filter] > 0
+          : r.schedule === filter),
+  );
+  return (
+    <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-gray-900">
+            Postpartum notifications
+          </h2>
+          <p className="text-sm text-gray-500">
+            Latest recorded follow-up per completed pregnancy · server-confirmed
+            records
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setRevision((v) => v + 1)}
+          className="rounded-lg border px-3 py-2 text-sm"
+        >
+          Refresh postpartum
+        </button>
+      </div>
+      {busy ? (
+        <p className="mt-4 text-sm">Loading postpartum records…</p>
+      ) : error ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800"
+        >
+          {error}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
+            {cards.map(([key, label, count]) => (
+              <button
+                type="button"
+                key={key}
+                onClick={() => setFilter(key)}
+                aria-pressed={filter === key}
+                className={`rounded-xl border p-3 text-left ${filter === key ? "border-teal-600 bg-teal-50" : "border-gray-200"}`}
+              >
+                <div className="text-2xl font-bold text-gray-900">{count}</div>
+                <div className="text-xs text-gray-600">{label}</div>
+              </button>
+            ))}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setFilter("alerts")}
+              className="text-sm font-semibold text-teal-700"
+            >
+              Show all alerts
+            </button>
+            <a
+              href="/dashboard/midwife/pregnancy-monitoring"
+              className="text-sm font-semibold text-teal-700"
+            >
+              Open pregnancy monitoring
+            </a>
+          </div>
+          <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
+            {visible.length === 0 ? (
+              <p className="text-sm text-gray-500">No matching records.</p>
+            ) : (
+              visible.map((r) => (
+                <div
+                  key={r.pregnancy_id}
+                  className="rounded-lg border p-3 text-sm"
+                >
+                  <div className="font-semibold text-gray-900">
+                    {r.name || "Unnamed resident"}
+                  </div>
+                  <div className="text-xs text-gray-500">
+                    {r.barangay} · {r.area} · Pregnancy #{r.pregnancy_id}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <span
+                      className={
+                        r.schedule === "missed"
+                          ? "text-red-700"
+                          : "text-gray-700"
+                      }
+                    >
+                      {
+                        {
+                          missed: "Missed visit",
+                          today: "Due today",
+                          upcoming: "Upcoming",
+                          scheduled: "Scheduled",
+                          none: "No follow-up scheduled",
+                        }[r.schedule]
+                      }{" "}
+                      {r.next_visit_date || ""}
+                    </span>
+                    {review && r.pending > 0 && (
+                      <span className="text-amber-700">
+                        {r.pending} pending review
+                      </span>
+                    )}
+                    {review && r.returned > 0 && (
+                      <span className="text-red-700">
+                        {r.returned} returned
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

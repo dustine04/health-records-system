@@ -181,6 +181,23 @@ function ChildRegistration() {
     sex: "",
 
     mother_name: "",
+    family_disease_history: "",
+    family_cough_history: "",
+    allergies: "",
+    family_philhealth_no: "",
+    father_name: "",
+    td5_date: "",
+    td4_date: "",
+    td3_date: "",
+    td2_date: "",
+    td1_date: "",
+    living_children_count: "",
+    brothers_count: "",
+    sisters_count: "",
+    family_planning_method: "",
+    maternal_para: "",
+    maternal_gravida: "",
+    maternal_lmp: "",
     mother_tt_status: "",
 
     weight_kg: "",
@@ -524,7 +541,7 @@ function ChildRegistration() {
           error: String(result.error).slice(0, 300),
         });
       } else setSyncError("");
-      // Refresh only after successful uploads. If it fails, keep the local queue.
+      // Refresh the snapshot while retaining any failed queued operations.
       await refreshChildSnapshot(user.id);
       await showLocal();
       await flushChildAuditEvents(user.id);
@@ -595,6 +612,23 @@ function ChildRegistration() {
       sex: "",
 
       mother_name: "",
+      family_disease_history: "",
+      family_cough_history: "",
+      allergies: "",
+      family_philhealth_no: "",
+      father_name: "",
+      td5_date: "",
+      td4_date: "",
+      td3_date: "",
+      td2_date: "",
+      td1_date: "",
+      living_children_count: "",
+      brothers_count: "",
+      sisters_count: "",
+      family_planning_method: "",
+      maternal_para: "",
+      maternal_gravida: "",
+      maternal_lmp: "",
       mother_tt_status: "",
 
       weight_kg: "",
@@ -632,6 +666,23 @@ function ChildRegistration() {
       sex: child.sex || "",
 
       mother_name: "",
+      family_disease_history: "",
+      family_cough_history: "",
+      allergies: "",
+      family_philhealth_no: "",
+      father_name: "",
+      td5_date: "",
+      td4_date: "",
+      td3_date: "",
+      td2_date: "",
+      td1_date: "",
+      living_children_count: "",
+      brothers_count: "",
+      sisters_count: "",
+      family_planning_method: "",
+      maternal_para: "",
+      maternal_gravida: "",
+      maternal_lmp: "",
       mother_tt_status: "",
 
       weight_kg: "",
@@ -727,6 +778,23 @@ function ChildRegistration() {
       date_of_birth: "",
       sex: "",
       mother_name: "",
+      family_disease_history: "",
+      family_cough_history: "",
+      allergies: "",
+      family_philhealth_no: "",
+      father_name: "",
+      td5_date: "",
+      td4_date: "",
+      td3_date: "",
+      td2_date: "",
+      td1_date: "",
+      living_children_count: "",
+      brothers_count: "",
+      sisters_count: "",
+      family_planning_method: "",
+      maternal_para: "",
+      maternal_gravida: "",
+      maternal_lmp: "",
       mother_tt_status: "",
       weight_kg: "",
       height_cm: "",
@@ -792,6 +860,23 @@ function ChildRegistration() {
       sex: record.sex || "",
 
       mother_name: record.mother_name || "",
+      family_disease_history: record.family_disease_history ?? "",
+      family_cough_history: record.family_cough_history ?? "",
+      allergies: record.allergies ?? "",
+      family_philhealth_no: record.family_philhealth_no ?? "",
+      father_name: record.father_name ?? "",
+      td5_date: record.td5_date ?? "",
+      td4_date: record.td4_date ?? "",
+      td3_date: record.td3_date ?? "",
+      td2_date: record.td2_date ?? "",
+      td1_date: record.td1_date ?? "",
+      living_children_count: record.living_children_count ?? "",
+      brothers_count: record.brothers_count ?? "",
+      sisters_count: record.sisters_count ?? "",
+      family_planning_method: record.family_planning_method ?? "",
+      maternal_para: record.maternal_para ?? "",
+      maternal_gravida: record.maternal_gravida ?? "",
+      maternal_lmp: record.maternal_lmp ?? "",
 
       mother_tt_status: record.mother_tt_status || "",
 
@@ -848,6 +933,65 @@ function ChildRegistration() {
   // SAVE
   // =====================================================
 
+  const [motherOptions, setMotherOptions] = useState([]);
+  const [motherNotice, setMotherNotice] = useState("");
+  const [motherLoading, setMotherLoading] = useState(false);
+  const linkScope = `${selectedHouseholdId}:${newHousehold.birth_date}`;
+  const canLink =
+    showModal &&
+    newChildMode &&
+    householdMode === "existing" &&
+    !!selectedHouseholdId &&
+    !!newHousehold.birth_date;
+  const chosenMother =
+    form.link_scope === linkScope && canLink ? form.link_pregnancy_id : "";
+  useEffect(() => {
+    let alive = true;
+    setMotherOptions([]);
+    setMotherNotice("");
+    setMotherLoading(false);
+    if (!canLink || !online) return;
+    setMotherLoading(true);
+    const token = sessionStorage.getItem("mchms_session_token");
+    supabase
+      .rpc("mchms_registration_mothers", {
+        p_token: token,
+        p_household_id: selectedHouseholdId,
+        p_birth_date: newHousehold.birth_date,
+      })
+      .then(({ data, error }) => {
+        if (!alive) return;
+        if (error) throw error;
+        setMotherOptions(Array.isArray(data) ? data : []);
+      })
+      .catch((e) => {
+        if (alive) setMotherNotice(e.message || "Unable to retrieve mothers.");
+      })
+      .finally(() => {
+        if (alive) setMotherLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [canLink, online, selectedHouseholdId, newHousehold.birth_date]);
+  const selectMother = (id) => {
+    const m = motherOptions.find((x) => String(x.id) === id);
+    setForm((prev) => ({
+      ...prev,
+      link_pregnancy_id: id,
+      link_scope: linkScope,
+      link_request_id: prev.link_request_id || crypto.randomUUID(),
+      ...(m
+        ? {
+            mother_name: m.mother_name,
+            maternal_lmp: m.lmp ?? "",
+            maternal_gravida: m.gravida ?? "",
+            maternal_para: m.para ?? "",
+          }
+        : {}),
+    }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -894,6 +1038,18 @@ function ChildRegistration() {
       }
     }
 
+    if (
+      form.link_pregnancy_id &&
+      (!chosenMother ||
+        !online ||
+        motherLoading ||
+        !motherOptions.some((m) => String(m.id) === String(chosenMother)))
+    ) {
+      alert(
+        "Reconfirm the mother for this household and birth date, or clear the selection.",
+      );
+      return;
+    }
     if (draftSavingRef.current || draftBusy) return;
     draftSavingRef.current = true;
     cancelDraftTimer();
@@ -907,6 +1063,43 @@ function ChildRegistration() {
         date_of_birth: form.date_of_birth || null,
         sex: form.sex || null,
         mother_name: form.mother_name.trim() || null,
+        family_disease_history:
+          String(form.family_disease_history ?? "").trim() || null,
+        family_cough_history:
+          String(form.family_cough_history ?? "").trim() || null,
+        allergies: String(form.allergies ?? "").trim() || null,
+        family_philhealth_no:
+          String(form.family_philhealth_no ?? "").trim() || null,
+        father_name: String(form.father_name ?? "").trim() || null,
+        td5_date: String(form.td5_date ?? "").trim() || null,
+        td4_date: String(form.td4_date ?? "").trim() || null,
+        td3_date: String(form.td3_date ?? "").trim() || null,
+        td2_date: String(form.td2_date ?? "").trim() || null,
+        td1_date: String(form.td1_date ?? "").trim() || null,
+        living_children_count:
+          form.living_children_count === "" ||
+          form.living_children_count == null
+            ? null
+            : Number(form.living_children_count),
+        brothers_count:
+          form.brothers_count === "" || form.brothers_count == null
+            ? null
+            : Number(form.brothers_count),
+        sisters_count:
+          form.sisters_count === "" || form.sisters_count == null
+            ? null
+            : Number(form.sisters_count),
+        family_planning_method:
+          String(form.family_planning_method ?? "").trim() || null,
+        maternal_para:
+          form.maternal_para === "" || form.maternal_para == null
+            ? null
+            : Number(form.maternal_para),
+        maternal_gravida:
+          form.maternal_gravida === "" || form.maternal_gravida == null
+            ? null
+            : Number(form.maternal_gravida),
+        maternal_lmp: String(form.maternal_lmp ?? "").trim() || null,
         mother_tt_status: form.mother_tt_status.trim() || null,
         weight_kg: form.weight_kg === "" ? null : Number(form.weight_kg),
         height_cm: form.height_cm === "" ? null : Number(form.height_cm),
@@ -926,6 +1119,38 @@ function ChildRegistration() {
         : editingRecord
           ? "bns_child_registration_update_queued"
           : "bns_child_registration_create_queued";
+      if (chosenMother) {
+        // Persist the request ID before sending, so a lost response can be retried safely.
+        await enqueueDraft(() =>
+          saveChildDraft(user.id, draftKeyRef.current, {
+            form,
+            newHousehold,
+            newChildMode,
+            householdMode,
+            selectedHouseholdId,
+          }),
+        );
+        const { data, error } = await supabase.rpc(
+          "mchms_register_linked_newborn",
+          {
+            p_token: sessionStorage.getItem("mchms_session_token"),
+            p_household_id: selectedHouseholdId,
+            p_pregnancy_id: chosenMother,
+            p_request_id: form.link_request_id,
+            p_resident: newHousehold,
+            p_record: childData,
+          },
+        );
+        if (error) throw error;
+        if (!data?.success)
+          throw new Error("Registration not confirmed. Retry the same draft.");
+        await clearSubmittedDraft();
+        setShowModal(false);
+        resetForm();
+        alert("Child registered and mother linked successfully.");
+        await fetchChildren();
+        return;
+      }
       if (newChildMode && householdMode === "existing") {
         // The existing offline helper only supports creating a new household.
         // Create the resident online, then use its existing record queue.
@@ -1059,7 +1284,7 @@ function ChildRegistration() {
     if (!child.health_record) return;
     if (
       !window.confirm(
-        `Delete the child health record of ${child.first_name} ${child.last_name}?`,
+        `Delete the child health record of ${child.first_name} ${child.last_name}?\n\nAny linked pregnancy relationship will also be removed when synchronized. The mother’s pregnancy, child resident and household will remain. Other dependent child records may prevent deletion or be removed according to database rules.\n\nContinue only if permanent deletion is authorized.`,
       )
     )
       return;
@@ -1230,6 +1455,10 @@ function ChildRegistration() {
             className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800"
           >
             Sync notice: {syncError}. Unsynced changes stay on this device.
+            {syncError.includes(
+              "pregnancy_child_links_child_health_record_id_fkey",
+            ) &&
+              " The pregnancy-link database constraint must be updated before retrying Sync now."}
           </p>
         )}
         {!cachedAt && !online && (
@@ -2089,6 +2318,68 @@ function ChildRegistration() {
                     </div>
 
                     <div className="p-5 space-y-5">
+                      {(canLink || form.link_pregnancy_id) && (
+                        <div className="rounded-xl border border-teal-200 bg-teal-50 p-4 space-y-2">
+                          <h4 className="font-semibold text-teal-900">
+                            Link mother during registration
+                          </h4>
+                          <p className="text-sm text-gray-600">
+                            Select the completed delivery matching this
+                            household and birth date. Confirm the actual mother
+                            before saving.
+                          </p>
+                          {!online && (
+                            <p>Connect to the internet to link a mother.</p>
+                          )}
+                          {motherLoading && <p>Loading eligible mothers...</p>}
+                          {motherNotice && (
+                            <p role="alert" className="text-red-700">
+                              {motherNotice}
+                            </p>
+                          )}
+                          {canLink &&
+                            online &&
+                            !motherLoading &&
+                            !motherNotice &&
+                            !motherOptions.length && (
+                              <p>
+                                No matching completed delivery. Check the
+                                household and delivery date.
+                              </p>
+                            )}
+                          <select
+                            className="w-full rounded-lg border p-2"
+                            value={chosenMother || ""}
+                            disabled={
+                              !canLink || !online || motherLoading || saving
+                            }
+                            onChange={(e) => selectMother(e.target.value)}
+                          >
+                            <option value="">Register without linking</option>
+                            {motherOptions.map((m) => (
+                              <option key={m.id} value={String(m.id)}>
+                                {m.mother_name} — {m.delivery_date}
+                              </option>
+                            ))}
+                          </select>
+                          {form.link_pregnancy_id && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              className="text-sm underline"
+                              onClick={() => selectMother("")}
+                            >
+                              Clear mother selection
+                            </button>
+                          )}
+                          {chosenMother && (
+                            <p className="text-sm text-teal-800">
+                              The mother and child will be linked when you save.
+                              Maternal details are verified on the server.
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {/* Mother */}
 
@@ -2107,6 +2398,215 @@ function ChildRegistration() {
                           />
                         </div>
 
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Mother’s LMP
+                          </label>
+                          <input
+                            type="date"
+                            name="maternal_lmp"
+                            value={form.maternal_lmp ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Gravida (G)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            name="maternal_gravida"
+                            value={form.maternal_gravida ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Para (P)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            name="maternal_para"
+                            value={form.maternal_para ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Family planning method
+                          </label>
+                          <input
+                            type="text"
+                            name="family_planning_method"
+                            value={form.family_planning_method ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Number of sisters
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            name="sisters_count"
+                            value={form.sisters_count ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Number of brothers
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            name="brothers_count"
+                            value={form.brothers_count ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Number of living children
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            name="living_children_count"
+                            value={form.living_children_count ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Td1 date
+                          </label>
+                          <input
+                            type="date"
+                            name="td1_date"
+                            value={form.td1_date ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Td2 date
+                          </label>
+                          <input
+                            type="date"
+                            name="td2_date"
+                            value={form.td2_date ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Td3 date
+                          </label>
+                          <input
+                            type="date"
+                            name="td3_date"
+                            value={form.td3_date ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Td4 date
+                          </label>
+                          <input
+                            type="date"
+                            name="td4_date"
+                            value={form.td4_date ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Td5 date
+                          </label>
+                          <input
+                            type="date"
+                            name="td5_date"
+                            value={form.td5_date ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Father’s name
+                          </label>
+                          <input
+                            name="father_name"
+                            value={form.father_name ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Family PhilHealth number
+                          </label>
+                          <input
+                            name="family_philhealth_no"
+                            value={form.family_philhealth_no ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Known allergies
+                          </label>
+                          <input
+                            name="allergies"
+                            value={form.allergies ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Family members with cough for two weeks
+                          </label>
+                          <input
+                            name="family_cough_history"
+                            value={form.family_cough_history ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                            Special disease / family history
+                          </label>
+                          <input
+                            name="family_disease_history"
+                            value={form.family_disease_history ?? ""}
+                            onChange={handleChange}
+                            className="w-full h-11 px-3.5 rounded-xl border border-gray-200 text-sm"
+                          />
+                        </div>
                         {/* TT */}
 
                         <div>
@@ -2468,6 +2968,101 @@ function ChildRegistration() {
                         />
 
                         <Info
+                          label="Mother’s LMP"
+                          value={
+                            selectedChild.health_record.maternal_lmp ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Gravida (G)"
+                          value={
+                            selectedChild.health_record.maternal_gravida ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Para (P)"
+                          value={
+                            selectedChild.health_record.maternal_para ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Family planning method"
+                          value={
+                            selectedChild.health_record
+                              .family_planning_method ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Number of sisters"
+                          value={
+                            selectedChild.health_record.sisters_count ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Number of brothers"
+                          value={
+                            selectedChild.health_record.brothers_count ?? "—"
+                          }
+                        />
+                        <Info
+                          label="Number of living children"
+                          value={
+                            selectedChild.health_record.living_children_count ??
+                            "—"
+                          }
+                        />
+                        <Info
+                          label="Td1 date"
+                          value={selectedChild.health_record.td1_date ?? "—"}
+                        />
+                        <Info
+                          label="Td2 date"
+                          value={selectedChild.health_record.td2_date ?? "—"}
+                        />
+                        <Info
+                          label="Td3 date"
+                          value={selectedChild.health_record.td3_date ?? "—"}
+                        />
+                        <Info
+                          label="Td4 date"
+                          value={selectedChild.health_record.td4_date ?? "—"}
+                        />
+                        <Info
+                          label="Td5 date"
+                          value={selectedChild.health_record.td5_date ?? "—"}
+                        />
+                        <PregnancyLink
+                          key={selectedChild.health_record.id}
+                          childId={selectedChild.health_record.id}
+                          online={online}
+                        />
+                        <Info
+                          label="Father’s name"
+                          value={selectedChild.health_record.father_name}
+                        />
+                        <Info
+                          label="Family PhilHealth number"
+                          value={
+                            selectedChild.health_record.family_philhealth_no
+                          }
+                        />
+                        <Info
+                          label="Known allergies"
+                          value={selectedChild.health_record.allergies}
+                        />
+                        <Info
+                          label="Family members with cough for two weeks"
+                          value={
+                            selectedChild.health_record.family_cough_history
+                          }
+                        />
+                        <Info
+                          label="Special disease / family history"
+                          value={
+                            selectedChild.health_record.family_disease_history
+                          }
+                        />
+                        <Info
                           label="Mother TT Status"
                           value={selectedChild.health_record.mother_tt_status}
                         />
@@ -2592,3 +3187,106 @@ function RecordSection({ title, value }) {
 }
 
 export default ChildRegistration;
+
+function PregnancyLink({ childId, online }) {
+  const [data, setData] = useState(null),
+    [choice, setChoice] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  async function rpc(name, args = {}) {
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token) throw new Error("Sign in again.");
+    const result = await supabase.rpc(name, {
+      p_token: token,
+      p_child_id: childId,
+      ...args,
+    });
+    if (result.error) throw result.error;
+    return result.data;
+  }
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    setChoice("");
+    setError("");
+    if (online && !String(childId).startsWith("local:"))
+      rpc("mchms_child_pregnancy_options")
+        .then((d) => {
+          if (alive) {
+            setData(d);
+            setChoice(String(d.linked_id ?? ""));
+          }
+        })
+        .catch((e) => {
+          if (alive) setError(e.message);
+        });
+    return () => {
+      alive = false;
+    };
+  }, [childId, online]);
+  async function save() {
+    if (!choice || busy || !online) return;
+    if (
+      !window.confirm("Confirm the mother and delivery date match this child?")
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      await rpc("mchms_link_child_pregnancy", { p_pregnancy_id: choice });
+      const d = await rpc("mchms_child_pregnancy_options");
+      setData(d);
+      setChoice(String(d.linked_id ?? ""));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="md:col-span-2 rounded-xl border p-4 space-y-2">
+      <h4 className="font-semibold">Mother-to-newborn relationship</h4>
+      <p className="text-xs text-gray-500">
+        Match a completed delivery in the same household and on the child's
+        birth date. Linking requires internet and a synchronized child record.
+      </p>
+      {error && <p className="text-red-600 text-sm">{error}</p>}
+      {data && (
+        <>
+          <p className="text-sm">
+            {data.linked_id
+              ? `Linked pregnancy #${data.linked_id}`
+              : "Not linked"}
+          </p>
+          <select
+            className="w-full border rounded-lg p-2"
+            value={choice}
+            onChange={(e) => setChoice(e.target.value)}
+            disabled={busy}
+          >
+            <option value="">Select completed pregnancy</option>
+            {data.options.map((p) => (
+              <option key={p.id} value={String(p.id)}>
+                {p.mother_name} — {p.delivery_date} (#{p.id})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={
+              !choice ||
+              busy ||
+              !online ||
+              choice === String(data.linked_id ?? "")
+            }
+            onClick={save}
+            className="bg-emerald-700 text-white rounded-lg px-3 py-2 disabled:opacity-50"
+          >
+            {busy ? "Saving..." : "Confirm link"}
+          </button>
+        </>
+      )}
+      {!online && <p>Connect to the internet to view or change the link.</p>}
+    </div>
+  );
+}

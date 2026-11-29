@@ -101,6 +101,41 @@ function getCurrentUser() {
   }
 }
 
+function PostpartumSummary({ data }) {
+  if (!data)
+    return (
+      <p className="text-sm text-gray-500">
+        Postpartum statistics were not included in this report.
+      </p>
+    );
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-gray-500">
+        Visits recorded by this BHW in currently assigned areas. Review status
+        at generation; follow-up cutoff: {data.cutoff}.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {[
+          ["mothers_monitored", "Mothers monitored"],
+          ["total_visits", "Total postpartum visits"],
+          ["reviewed_visits", "Reviewed visits"],
+          ["pending_visits", "Pending review"],
+          ["returned_visits", "Returned visits"],
+          ["scheduled_followups", "Mothers with scheduled follow-ups"],
+          ["overdue_followups", "Mothers with overdue follow-ups"],
+        ].map(([key, label]) => (
+          <div key={key} className="rounded-lg border border-gray-200 p-3">
+            <p className="text-sm text-gray-500">{label}</p>
+            <p className="text-xl font-bold text-gray-900">
+              {data[key] ?? "—"}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function MidwifeMonthlyReports() {
   const navigate = useNavigate();
   const [reports, setReports] = useState([]);
@@ -590,6 +625,12 @@ export default function MidwifeMonthlyReports() {
                           </td>
                           <td className="px-5 py-4 text-center font-semibold text-gray-900">
                             {getPregnantWomenCount(report)}
+                            <div className="text-xs font-normal text-gray-500">
+                              Postpartum visits:{" "}
+                              {report.report_data
+                                ?.maternal_postpartum_indicators
+                                ?.total_visits ?? "—"}
+                            </div>
                           </td>
                           <td className="px-5 py-4 text-center font-semibold text-blue-600">
                             {getNewPregnancyCount(report)}
@@ -614,6 +655,17 @@ export default function MidwifeMonthlyReports() {
                               <Eye className="h-4 w-4" />
                               View Report
                             </button>
+                            <details className="mt-2 text-left">
+                              <summary className="cursor-pointer text-xs text-blue-700">
+                                Postpartum summary
+                              </summary>
+                              <PostpartumSummary
+                                data={
+                                  report.report_data
+                                    ?.maternal_postpartum_indicators
+                                }
+                              />
+                            </details>
                           </td>
                         </tr>
                       );
@@ -675,6 +727,12 @@ export default function MidwifeMonthlyReports() {
                           </p>
                           <p className="mt-1 text-lg font-bold text-pink-700">
                             {getPregnantWomenCount(report)}
+                            <div className="text-xs font-normal text-gray-500">
+                              Postpartum visits:{" "}
+                              {report.report_data
+                                ?.maternal_postpartum_indicators
+                                ?.total_visits ?? "—"}
+                            </div>
                           </p>
                         </div>
                         <div className="rounded-lg bg-blue-50 p-3">
@@ -694,6 +752,16 @@ export default function MidwifeMonthlyReports() {
                         <Eye className="h-4 w-4" />
                         View Report
                       </button>
+                      <details>
+                        <summary className="cursor-pointer text-sm text-blue-700">
+                          Postpartum summary
+                        </summary>
+                        <PostpartumSummary
+                          data={
+                            report.report_data?.maternal_postpartum_indicators
+                          }
+                        />
+                      </details>
                     </div>
                   );
                 })}
@@ -801,6 +869,11 @@ export default function MidwifeMonthlyReports() {
                       </div>
                     </div>
                   </div>
+                  <PostpartumSummary
+                    data={
+                      selectedReport.report_data?.maternal_postpartum_indicators
+                    }
+                  />
                   <div>
                     <h3 className="font-semibold text-gray-900">
                       Pregnant Women Included

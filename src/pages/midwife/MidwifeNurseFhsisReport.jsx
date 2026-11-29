@@ -255,6 +255,77 @@ const addBhwReport = (totals, reportData) => {
   });
 };
 
+const POSTPARTUM_FIELDS = [
+  ["mothers_monitored", "Mothers monitored (source count)"],
+  ["total_visits", "Total postpartum visits"],
+  ["reviewed_visits", "Reviewed visits"],
+  ["pending_visits", "Pending review"],
+  ["returned_visits", "Returned visits"],
+  ["scheduled_followups", "Mothers with scheduled follow-ups (source count)"],
+  ["overdue_followups", "Mothers with overdue follow-ups (source count)"],
+];
+const consolidatePostpartum = (reports, month, year) => {
+  const totals = Object.fromEntries(POSTPARTUM_FIELDS.map(([k]) => [k, 0]));
+  const visits = new Set(),
+    workers = new Set(),
+    cutoffs = new Set();
+  let included = 0;
+  for (const r of [...reports].sort(
+    (a, b) =>
+      String(b.reviewed_at || b.submitted_at || "").localeCompare(
+        String(a.reviewed_at || a.submitted_at || ""),
+      ) || String(b.id).localeCompare(String(a.id)),
+  )) {
+    const d = asObject(r.report_data),
+      pp = asObject(d.maternal_postpartum_indicators);
+    const ids = Array.isArray(pp.visit_ids) ? pp.visit_ids.map(String) : null;
+    const covered = new Set((r.coveredAreaIds || []).map(String));
+    if (
+      Number(pp.month) !== Number(month) ||
+      Number(pp.year) !== Number(year) ||
+      !Array.isArray(d.area_ids) ||
+      !d.area_ids.length ||
+      !d.area_ids.every((id) => covered.has(String(id))) ||
+      !POSTPARTUM_FIELDS.every(
+        ([k]) =>
+          pp[k] != null &&
+          Number.isSafeInteger(Number(pp[k])) &&
+          Number(pp[k]) >= 0,
+      ) ||
+      !ids ||
+      ids.length !== Number(pp.total_visits) ||
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => visits.has(id)) ||
+      workers.has(String(r.bhw_id))
+    )
+      continue;
+    included++;
+    workers.add(String(r.bhw_id));
+    ids.forEach((id) => visits.add(id));
+    if (pp.cutoff) cutoffs.add(pp.cutoff);
+    POSTPARTUM_FIELDS.forEach(([k]) => {
+      totals[k] += Number(pp[k]);
+    });
+  }
+  return {
+    ...Object.fromEntries(
+      POSTPARTUM_FIELDS.map(([k]) => [k, included ? totals[k] : null]),
+    ),
+    included_source_reports: included,
+    excluded_source_reports: reports.length - included,
+    total_source_reports: reports.length,
+    cutoff_dates: [...cutoffs].sort(),
+    visit_ids: [...visits],
+    aggregation_method: "reviewed_source_counts_not_unique_mothers",
+    coverage:
+      included === 0
+        ? "unavailable"
+        : included < reports.length
+          ? "partial"
+          : "complete_sources",
+  };
+};
+
 const getUser = () => {
   try {
     return JSON.parse(localStorage.getItem("user") || "null");
@@ -319,7 +390,7 @@ function MetricTable({ rows }) {
             >
               <td className="px-4 py-3 text-slate-700">{row.label}</td>
               <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                {formatNumber(row.value)}
+                {row.value == null ? "Not available" : formatNumber(row.value)}
               </td>
             </tr>
           ))}
@@ -824,6 +895,11 @@ export default function MidwifeNurseFhsisReport() {
     return totals;
   }, [bhwReports]);
 
+  const postpartumTotals = useMemo(
+    () => consolidatePostpartum(bhwReports, month, year),
+    [bhwReports, month, year],
+  );
+
   const selectedNurse = nurses.find(
     (nurse) => String(nurse.id) === String(nurseId),
   );
@@ -876,7 +952,10 @@ export default function MidwifeNurseFhsisReport() {
       total_unique_source_reports: bnsReports.length + bhwReports.length,
     },
     bns_child_indicators: bnsTotals,
-    bhw_maternal_community_indicators: bhwTotals,
+    bhw_maternal_community_indicators: {
+      ...bhwTotals,
+      maternal_postpartum_indicators: postpartumTotals,
+    },
     indicator_limitations: [
       "This consolidation contains indicators available in the submitted BNS and BHW report_data JSON.",
       "Family-planning age groups are separated from contraceptive methods.",
@@ -884,6 +963,7 @@ export default function MidwifeNurseFhsisReport() {
       "Prenatal trimester counts represent visit entries, not necessarily unique pregnant women.",
       "The complete official FHSIS A1 form requires additional indicators and source data not present in the current schemas.",
       "Summed source indicators may include duplicate people when source reports overlap.",
+      "Postpartum counts are supplementary source totals, not unique district mothers; missing or overlapping snapshots are excluded and cutoffs may differ.",
       "The age_0_11 and age_0_12 BNS indicators are separate and must not be added together as a unique-child total.",
     ],
   });
@@ -1142,6 +1222,13 @@ export default function MidwifeNurseFhsisReport() {
             );
           }
 
+          if (
+            JSON.stringify(row.report_data) !==
+            JSON.stringify(original.report_data)
+          )
+            throw new Error(
+              "A BHW report snapshot changed. Refresh before submitting.",
+            );
           const savedAreaIds = asObject(row.report_data).area_ids;
 
           if (
@@ -1292,7 +1379,10 @@ export default function MidwifeNurseFhsisReport() {
         midwifeName: displayName(currentUser),
         nurseName: selectedNurse ? displayName(selectedNurse) : "Not selected",
         bnsTotals,
-        bhwTotals,
+        bhwTotals: {
+          ...bhwTotals,
+          maternal_postpartum_indicators: postpartumTotals,
+        },
         bnsCount: bnsReports.length,
         bhwCount: bhwReports.length,
       });
@@ -1394,6 +1484,40 @@ export default function MidwifeNurseFhsisReport() {
           />
         </div>
       ))}
+
+      <div className="border-t border-slate-100">
+        <div className="px-5 pt-4">
+          <h3 className="font-semibold text-slate-800">
+            Maternal Postpartum Monitoring (Supplementary)
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            {postpartumTotals.included_source_reports} of {bhwReports.length}{" "}
+            reviewed BHW reports included. Mother counts are source totals, not
+            unique district patients.
+          </p>
+          {postpartumTotals.excluded_source_reports > 0 && (
+            <p className="mt-2 text-sm text-amber-700">
+              Partial or unavailable coverage:{" "}
+              {postpartumTotals.excluded_source_reports} reports excluded due to
+              missing, invalid, overlapping or out-of-scope postpartum
+              snapshots.
+            </p>
+          )}
+          {postpartumTotals.cutoff_dates.length > 0 && (
+            <p className="mt-1 text-xs text-slate-500">
+              Follow-up cutoffs: {postpartumTotals.cutoff_dates.join(", ")}.
+              Review statuses reflect source generation.
+            </p>
+          )}
+        </div>
+        <MetricTable
+          rows={POSTPARTUM_FIELDS.map(([key, label]) => ({
+            key,
+            label,
+            value: postpartumTotals[key],
+          }))}
+        />
+      </div>
 
       <div className="border-t border-slate-100">
         <div className="px-5 pt-4">

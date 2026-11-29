@@ -112,6 +112,25 @@ const BHW_INDICATORS = [
   },
 ];
 
+const POSTPARTUM_FIELDS = [
+  ["mothers_monitored", "Mothers monitored (source count)"],
+  ["total_visits", "Total postpartum visits"],
+  ["reviewed_visits", "Reviewed visits"],
+  ["pending_visits", "Pending review"],
+  ["returned_visits", "Returned visits"],
+  ["scheduled_followups", "Mothers with scheduled follow-ups (source count)"],
+  ["overdue_followups", "Mothers with overdue follow-ups (source count)"],
+];
+
+const postpartumCount = (value) =>
+  value != null &&
+  value !== "" &&
+  typeof value !== "boolean" &&
+  Number.isSafeInteger(Number(value)) &&
+  Number(value) >= 0
+    ? Number(value)
+    : "Not available";
+
 const FP_GROUPS = [
   ["current_users", "Current Users"],
   ["new_acceptors", "New Acceptors"],
@@ -529,6 +548,135 @@ function BhwRecordTable({ data }) {
   );
 }
 
+// Preserve saved source counts; never infer missing snapshots as zero.
+function aggregatePostpartum(reports) {
+  const result = {
+    included_source_reports: 0,
+    total_source_reports: 0,
+    included_district_reports: 0,
+    total_district_reports: reports.length,
+    cutoff_dates: [],
+    coverage: "unavailable",
+  };
+  const totals = Object.fromEntries(POSTPARTUM_FIELDS.map(([key]) => [key, 0]));
+  const visits = new Set();
+  const cutoffs = new Set();
+  let overlap = false;
+  for (const report of reports) {
+    const pp =
+      report.report_data?.bhw_maternal_community_indicators
+        ?.maternal_postpartum_indicators;
+    const counts = report.report_data?.source_counts;
+    const snapshot = report.source_snapshot;
+    const expected = postpartumCount(
+      counts?.bhw_monthly_reports ??
+        counts?.bhw ??
+        snapshot?.bhw_monthly_reports?.length ??
+        snapshot?.bhw_reports?.length ??
+        pp?.total_source_reports,
+    );
+    if (typeof expected === "number") result.total_source_reports += expected;
+    else result.unknown_source_coverage = true;
+    const included = postpartumCount(pp?.included_source_reports);
+    if (
+      typeof included !== "number" ||
+      included <= 0 ||
+      typeof expected !== "number" ||
+      included > expected ||
+      !POSTPARTUM_FIELDS.every(
+        ([key]) => typeof postpartumCount(pp[key]) === "number",
+      )
+    )
+      continue;
+    const ids = Array.isArray(pp.visit_ids) ? pp.visit_ids.map(String) : null;
+    if (
+      !ids ||
+      ids.length !== Number(pp.total_visits) ||
+      new Set(ids).size !== ids.length
+    )
+      continue;
+    if (ids.some((id) => visits.has(id))) overlap = true;
+    ids.forEach((id) => visits.add(id));
+    result.included_source_reports += included;
+    result.included_district_reports++;
+    POSTPARTUM_FIELDS.forEach(([key]) => {
+      totals[key] += Number(pp[key]);
+    });
+    if (Array.isArray(pp.cutoff_dates))
+      pp.cutoff_dates
+        .filter((v) => typeof v === "string")
+        .forEach((v) => cutoffs.add(v));
+  }
+  result.cutoff_dates = [...cutoffs].sort();
+  result.overlap = overlap;
+  result.coverage = overlap
+    ? "overlap"
+    : !result.included_district_reports
+      ? "unavailable"
+      : result.included_district_reports < reports.length ||
+          result.included_source_reports < result.total_source_reports ||
+          result.unknown_source_coverage
+        ? "partial"
+        : "complete_sources";
+  POSTPARTUM_FIELDS.forEach(([key]) => {
+    result[key] =
+      result.included_district_reports && !overlap ? totals[key] : null;
+  });
+  return result;
+}
+
+function PostpartumIndicators({ data }) {
+  const pp = data?.maternal_postpartum_indicators;
+  const available = Number(pp?.included_source_reports) > 0 && !pp?.overlap;
+  return (
+    <div className="mt-5 space-y-2">
+      <h4 className="font-bold text-slate-800">
+        Maternal Postpartum Monitoring (Supplementary)
+      </h4>
+      <p className="text-xs text-slate-600">
+        {pp
+          ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} BHW source reports included.`
+          : "No saved postpartum snapshot."}{" "}
+        {pp?.unknown_source_coverage && "Some source counts are unknown."}
+      </p>
+      {pp?.included_district_reports != null && (
+        <p className="text-xs text-slate-600">
+          District reports with data: {pp.included_district_reports} of{" "}
+          {pp.total_district_reports} approved reports.
+        </p>
+      )}
+      {(!available ||
+        pp?.coverage === "partial" ||
+        Number(pp?.excluded_source_reports) > 0) && (
+        <p className="text-sm text-amber-800">
+          {pp?.overlap
+            ? "Overlapping visit IDs detected; combined postpartum totals withheld."
+            : "Incomplete or unavailable postpartum coverage. Available totals are not full citywide counts."}
+        </p>
+      )}
+      <DataTable
+        headers={["Indicator", "Reported Total"]}
+        rows={POSTPARTUM_FIELDS.map(([key, label]) => ({
+          key,
+          cells: [
+            label,
+            available ? postpartumCount(pp[key]) : "Not available",
+          ],
+        }))}
+      />
+      {Array.isArray(pp?.cutoff_dates) && pp.cutoff_dates.length > 0 && (
+        <p className="text-xs text-slate-500">
+          Follow-up cutoffs: {pp.cutoff_dates.join(", ")}.
+        </p>
+      )}
+      <p className="text-xs text-slate-500">
+        Mother counts are summed source counts, not unique patients. Review
+        statuses reflect source generation.
+      </p>
+    </div>
+  );
+}
+
 // Sum only known indicator fields. This avoids treating identifiers or text as totals.
 const createCitywideTotals = (selectedReports) => {
   const bns = {};
@@ -610,6 +758,7 @@ const createCitywideTotals = (selectedReports) => {
             : 0),
     );
   }
+  bhw.maternal_postpartum_indicators = aggregatePostpartum(selectedReports);
   return { bns, bhw, bnsSources, bhwSources };
 };
 
@@ -663,6 +812,22 @@ const downloadCitywideCsv = (month, year, selectedReports, districtById) => {
           `${section.title} / ${name}`,
           totals.bhw[section.key]?.[field] || 0,
         );
+    const pp = totals.bhw.maternal_postpartum_indicators;
+    for (const [key, name] of POSTPARTUM_FIELDS)
+      addRow(`Maternal Postpartum / ${name}`, postpartumCount(pp[key]));
+    addRow("Maternal Postpartum / Coverage", pp.coverage);
+    addRow(
+      "Maternal Postpartum / Included BHW sources",
+      pp.included_source_reports,
+    );
+    addRow(
+      "Maternal Postpartum / Expected BHW sources",
+      pp.unknown_source_coverage ? "Not available" : pp.total_source_reports,
+    );
+    addRow(
+      "Maternal Postpartum / Follow-up cutoffs",
+      pp.cutoff_dates.join(", "),
+    );
     for (const [group, groupLabel] of FP_GROUPS)
       for (const [method, methodLabel] of FP_METHODS)
         addRow(
@@ -902,6 +1067,7 @@ function ReportDocument({
           description="Consolidated maternal and community indicators submitted by BHW workers."
         >
           <ObjectIndicators data={bhwData} sections={BHW_INDICATORS} />
+          <PostpartumIndicators data={bhwData} />
         </ReportSection>
 
         <ReportSection
@@ -1725,6 +1891,7 @@ export default function ChoFhsisReports() {
                           <th className="px-3 py-2">BHW sources</th>
                           <th className="px-3 py-2">Pregnancies</th>
                           <th className="px-3 py-2">Deliveries</th>
+                          <th className="px-3 py-2">Postpartum visits</th>
                           <th className="px-3 py-2 text-right">View</th>
                         </tr>
                       </thead>
@@ -1743,6 +1910,12 @@ export default function ChoFhsisReports() {
                               </td>
                               <td className="px-3 py-3">
                                 {totals.bhw.deliveries?.total || 0}
+                              </td>
+                              <td className="px-3 py-3">
+                                {postpartumCount(
+                                  totals.bhw.maternal_postpartum_indicators
+                                    ?.total_visits,
+                                )}
                               </td>
                               <td className="px-3 py-3 text-right">
                                 <button
@@ -1769,6 +1942,14 @@ export default function ChoFhsisReports() {
                     data={cityTotals.bhw}
                     sections={BHW_INDICATORS}
                   />
+                  {hasDuplicateDistricts ? (
+                    <p className="text-sm text-rose-800">
+                      Combined postpartum totals withheld until duplicate
+                      district reports are resolved.
+                    </p>
+                  ) : (
+                    <PostpartumIndicators data={cityTotals.bhw} />
+                  )}
                   <h4 className="font-semibold text-slate-800">
                     Family planning
                   </h4>

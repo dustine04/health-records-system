@@ -120,6 +120,18 @@ const emptyForms = {
     place_of_delivery: "",
     delivery_date: "",
     birth_weight_kg: "",
+    nbs_referral: "",
+    nbs_referral_date: "",
+    delivery_abnormality: "",
+    birth_length_cm: "",
+    walking_age: "",
+    standing_age: "",
+    sitting_age: "",
+    teething_age: "",
+    past_disease: "",
+    delivery_attendant: "",
+    birth_order: "",
+    delivery_type: "",
 
     home_visit_24hrs_date: "",
     home_visit_1week_date: "",
@@ -147,6 +159,8 @@ const emptyForms = {
   immunization: {
     vaccination_date: "",
     vaccine_name: "",
+    hepb_timing: "",
+    bcg_scar: "",
     dose: "",
     facility: "",
     next_visit_date: "",
@@ -159,6 +173,7 @@ const emptyForms = {
     breastfeeding_status: "",
     complementary_feeding_status: "",
     feeding_notes: "",
+    feeding_age_month: "",
   },
 
   micronutrients: {
@@ -180,6 +195,7 @@ const emptyForms = {
   followup: {
     followup_date: "",
     subjective: "",
+    visit_purpose: "",
     objective: "",
     assessment: "",
     plan: "",
@@ -880,7 +896,16 @@ export default function ChildMonitoring() {
     const initial = { ...emptyForms[section] };
     if (record)
       Object.keys(initial).forEach((field) => {
-        initial[field] = record[field] ?? initial[field];
+        initial[field] =
+          field === "exclusive_breastfeeding"
+            ? record[field] == null
+              ? ""
+              : record[field] === true
+                ? "Yes"
+                : record[field] === false
+                  ? "No"
+                  : record[field]
+            : (record[field] ?? initial[field]);
       });
     await prepareMonitoringDraft(section, record, initial);
   }
@@ -888,7 +913,16 @@ export default function ChildMonitoring() {
   async function openEditForm(section, record) {
     const initial = { ...emptyForms[section] };
     Object.keys(initial).forEach((field) => {
-      initial[field] = record[field] ?? initial[field];
+      initial[field] =
+        field === "exclusive_breastfeeding"
+          ? record[field] == null
+            ? ""
+            : record[field] === true
+              ? "Yes"
+              : record[field] === false
+                ? "No"
+                : record[field]
+          : (record[field] ?? initial[field]);
     });
     await prepareMonitoringDraft(section, record, initial);
   }
@@ -928,6 +962,24 @@ export default function ChildMonitoring() {
           child_health_record_id: childHealthRecordId,
 
           place_of_delivery: form.place_of_delivery.trim() || null,
+          nbs_referral: String(form.nbs_referral ?? "").trim() || null,
+          nbs_referral_date:
+            String(form.nbs_referral_date ?? "").trim() || null,
+          delivery_abnormality:
+            String(form.delivery_abnormality ?? "").trim() || null,
+          birth_length_cm:
+            form.birth_length_cm === "" || form.birth_length_cm == null
+              ? null
+              : Number(form.birth_length_cm),
+          walking_age: String(form.walking_age ?? "").trim() || null,
+          standing_age: String(form.standing_age ?? "").trim() || null,
+          sitting_age: String(form.sitting_age ?? "").trim() || null,
+          teething_age: String(form.teething_age ?? "").trim() || null,
+          past_disease: String(form.past_disease ?? "").trim() || null,
+          delivery_attendant:
+            String(form.delivery_attendant ?? "").trim() || null,
+          birth_order: String(form.birth_order ?? "").trim() || null,
+          delivery_type: String(form.delivery_type ?? "").trim() || null,
 
           delivery_date: form.delivery_date || null,
 
@@ -1007,6 +1059,8 @@ export default function ChildMonitoring() {
           child_health_record_id: childHealthRecordId,
           vaccination_date: form.vaccination_date,
           vaccine_name: form.vaccine_name.trim() || null,
+          hepb_timing: String(form.hepb_timing ?? "").trim() || null,
+          bcg_scar: String(form.bcg_scar ?? "").trim() || null,
           dose: form.dose.trim() || null,
           facility: form.facility.trim() || null,
           next_visit_date: form.next_visit_date || null,
@@ -1033,6 +1087,10 @@ export default function ChildMonitoring() {
           complementary_feeding_status:
             form.complementary_feeding_status.trim() || null,
           feeding_notes: form.feeding_notes.trim() || null,
+          feeding_age_month:
+            form.feeding_age_month === "" || form.feeding_age_month == null
+              ? null
+              : Number(form.feeding_age_month),
           created_by: user.id,
           updated_at: new Date().toISOString(),
         };
@@ -1093,6 +1151,7 @@ export default function ChildMonitoring() {
           child_health_record_id: childHealthRecordId,
           followup_date: form.followup_date,
           subjective: form.subjective.trim() || null,
+          visit_purpose: String(form.visit_purpose ?? "").trim() || null,
           objective: form.objective.trim() || null,
           assessment: form.assessment.trim() || null,
           plan: form.plan.trim() || null,
@@ -2055,6 +2114,80 @@ function NewbornTrackingTable({ records, onEdit, onDelete }) {
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">
+            Delivery type (normal / operative / other)
+          </p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.delivery_type ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">
+            Birth order (single / multiple)
+          </p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.birth_order ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Delivery attendant</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.delivery_attendant ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Past disease of child</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.past_disease ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Age when teething started</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.teething_age ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Age sitting without support</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.sitting_age ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Age standing without support</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.standing_age ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Age at first steps</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.walking_age ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Birth length (cm)</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.birth_length_cm ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border p-4">
+          <p className="text-xs text-gray-400">
+            Delivery abnormality / details
+          </p>
+          <p>{record.delivery_abnormality ?? "-"}</p>
+        </div>
+        <div className="rounded-xl border p-4">
+          <p className="text-xs text-gray-400">NBS referral date</p>
+          <p>{record.nbs_referral_date ?? "-"}</p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
+          <p className="text-xs text-gray-400">Newborn screening referral</p>
+          <p className="mt-1 font-semibold text-gray-800">
+            {record.nbs_referral ?? "-"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-gray-200 p-4">
           <p className="text-xs text-gray-400">Birth Weight</p>
 
           <p className="mt-1 font-semibold text-gray-800">
@@ -2193,6 +2326,13 @@ function ImmunizationTable({ records, onEdit, onDelete }) {
 
             <td className="px-4 py-3 text-sm font-medium">
               {record.vaccine_name || "-"}
+              <div className="text-xs text-gray-500">
+                Hepatitis B timing (within / after 24 hours):{" "}
+                {record.hepb_timing ?? "-"}
+              </div>
+              <div className="text-xs text-gray-500">
+                BCG scar (Yes / No / Unknown): {record.bcg_scar ?? "-"}
+              </div>
             </td>
 
             <td className="px-4 py-3 text-sm">{record.dose || "-"}</td>
@@ -2268,6 +2408,10 @@ function FeedingTable({ records, onEdit, onDelete }) {
 
             <td className="px-4 py-3 text-sm text-gray-500">
               {record.feeding_notes || "-"}
+              <div className="text-xs text-gray-500">
+                Age at feeding observation (months):{" "}
+                {record.feeding_age_month ?? "-"}
+              </div>
             </td>
 
             <td className="px-4 py-3">
@@ -2414,6 +2558,9 @@ function FollowupTable({ records, onEdit, onDelete }) {
 
             <td className="max-w-[180px] px-4 py-3 text-sm">
               {record.subjective || "-"}
+              <div className="text-xs text-gray-500">
+                Purpose of visit: {record.visit_purpose ?? "-"}
+              </div>
             </td>
 
             <td className="max-w-[180px] px-4 py-3 text-sm">
@@ -2479,6 +2626,91 @@ function RecordForm({ section, form, onChange }) {
               onChange={onChange}
             />
 
+            <InputField
+              label="Delivery type (normal / operative / other)"
+              name="delivery_type"
+              value={form.delivery_type ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Birth order (single / multiple)"
+              name="birth_order"
+              value={form.birth_order ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Delivery attendant"
+              name="delivery_attendant"
+              value={form.delivery_attendant ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Past disease of child"
+              name="past_disease"
+              value={form.past_disease ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Age when teething started"
+              name="teething_age"
+              value={form.teething_age ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Age sitting without support"
+              name="sitting_age"
+              value={form.sitting_age ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Age standing without support"
+              name="standing_age"
+              value={form.standing_age ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Age at first steps"
+              name="walking_age"
+              value={form.walking_age ?? ""}
+              onChange={onChange}
+              type="text"
+            />
+            <InputField
+              label="Birth length (cm)"
+              name="birth_length_cm"
+              value={form.birth_length_cm ?? ""}
+              onChange={onChange}
+              type="number"
+              step="0.01"
+            />
+            <InputField
+              label="Delivery abnormality / details"
+              name="delivery_abnormality"
+              type="text"
+              value={form.delivery_abnormality ?? ""}
+              onChange={onChange}
+            />
+            <InputField
+              label="NBS referral date"
+              name="nbs_referral_date"
+              type="date"
+              value={form.nbs_referral_date ?? ""}
+              onChange={onChange}
+            />
+            <InputField
+              label="Newborn screening referral"
+              name="nbs_referral"
+              value={form.nbs_referral ?? ""}
+              onChange={onChange}
+              type="text"
+            />
             <InputField
               label="Birth Weight (kg)"
               name="birth_weight_kg"
@@ -2691,6 +2923,20 @@ function RecordForm({ section, form, onChange }) {
         />
 
         <InputField
+          label="BCG scar (Yes / No / Unknown)"
+          name="bcg_scar"
+          type="text"
+          value={form.bcg_scar ?? ""}
+          onChange={onChange}
+        />
+        <InputField
+          label="Hepatitis B timing (within / after 24 hours)"
+          name="hepb_timing"
+          type="text"
+          value={form.hepb_timing ?? ""}
+          onChange={onChange}
+        />
+        <InputField
           label="Vaccine Name"
           name="vaccine_name"
           value={form.vaccine_name}
@@ -2784,6 +3030,13 @@ function RecordForm({ section, form, onChange }) {
           ]}
         />
 
+        <InputField
+          label="Age at feeding observation (months)"
+          name="feeding_age_month"
+          type="number"
+          value={form.feeding_age_month ?? ""}
+          onChange={onChange}
+        />
         <TextAreaField
           label="Feeding Notes"
           name="feeding_notes"
@@ -2905,6 +3158,13 @@ function RecordForm({ section, form, onChange }) {
           required
         />
 
+        <InputField
+          label="Purpose of visit"
+          name="visit_purpose"
+          type="text"
+          value={form.visit_purpose ?? ""}
+          onChange={onChange}
+        />
         <TextAreaField
           label="Subjective"
           name="subjective"

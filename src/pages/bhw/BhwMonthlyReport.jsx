@@ -287,6 +287,7 @@ function mergeReport(existing, generated) {
       ...generated.pregnancy_tracking,
     },
 
+    maternal_postpartum_indicators: generated.maternal_postpartum_indicators,
     pregnant_women: generated.pregnant_women,
 
     monitoring_summary: {
@@ -952,6 +953,41 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
    MAIN COMPONENT
 ========================================================= */
 
+function PostpartumSummary({ data }) {
+  if (!data)
+    return (
+      <p className="text-sm text-gray-500">
+        Postpartum statistics were not included in this report.
+      </p>
+    );
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-gray-500">
+        Visits recorded by this BHW in currently assigned areas. Review status
+        at generation; follow-up cutoff: {data.cutoff}.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {[
+          ["mothers_monitored", "Mothers monitored"],
+          ["total_visits", "Total postpartum visits"],
+          ["reviewed_visits", "Reviewed visits"],
+          ["pending_visits", "Pending review"],
+          ["returned_visits", "Returned visits"],
+          ["scheduled_followups", "Mothers with scheduled follow-ups"],
+          ["overdue_followups", "Mothers with overdue follow-ups"],
+        ].map(([key, label]) => (
+          <div key={key} className="rounded-lg border border-gray-200 p-3">
+            <p className="text-sm text-gray-500">{label}</p>
+            <p className="text-xl font-bold text-gray-900">
+              {data[key] ?? "—"}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function BhwMonthlyReport() {
   const storedUser = localStorage.getItem("user");
 
@@ -1066,7 +1102,14 @@ export default function BhwMonthlyReport() {
         throw savedReportError;
       }
 
-      const generatedReport = await generateAutomaticReport();
+      if (savedReport && isReportLocked(savedReport.status)) {
+        setReportId(savedReport.id);
+        setStatus(savedReport.status);
+        setReport({ ...clone(EMPTY_REPORT), ...savedReport.report_data });
+        setAssignedAreas([]);
+        return;
+      }
+      const generatedReport = await generateWithPostpartum();
 
       if (savedReport) {
         setReportId(savedReport.id);
@@ -1094,6 +1137,22 @@ export default function BhwMonthlyReport() {
      
      NO CHILD TABLES ARE QUERIED.
   ======================================================= */
+
+  async function generateWithPostpartum() {
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token) throw new Error("Please sign in again.");
+    const { data, error } = await supabase.rpc(
+      "mchms_postpartum_monthly_summary",
+      { p_token: token, p_month: month, p_year: year },
+    );
+    if (error) throw error;
+    if (!data || data.month !== month || data.year !== year)
+      throw new Error("Postpartum summary unavailable.");
+    return {
+      ...(await generateAutomaticReport()),
+      maternal_postpartum_indicators: data,
+    };
+  }
 
   async function generateAutomaticReport() {
     const { start, end } = getMonthRange(month, year);
@@ -1768,7 +1827,7 @@ export default function BhwMonthlyReport() {
     setMessage("");
 
     try {
-      const generatedReport = await generateAutomaticReport();
+      const generatedReport = await generateWithPostpartum();
 
       setReport((previous) => mergeReport(previous, generatedReport));
 
@@ -1850,6 +1909,15 @@ export default function BhwMonthlyReport() {
       return;
     }
 
+    if (
+      loading ||
+      refreshing ||
+      report.maternal_postpartum_indicators?.month !== month ||
+      report.maternal_postpartum_indicators?.year !== year
+    ) {
+      setError("Refresh the selected reporting period before saving.");
+      return;
+    }
     setSaving(true);
     setError("");
     setMessage("");
@@ -2772,6 +2840,14 @@ export default function BhwMonthlyReport() {
         {/* =================================================
             MATERNAL ACTIVITIES
         ================================================= */}
+
+        <SectionCard
+          title="Maternal Postpartum Monitoring Indicators"
+          icon={HeartPulse}
+          description="Automatically generated supplementary indicators."
+        >
+          <PostpartumSummary data={report.maternal_postpartum_indicators} />
+        </SectionCard>
 
         <SectionCard title="Maternal Health Activities" icon={HeartPulse}>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

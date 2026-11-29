@@ -117,6 +117,25 @@ const BHW_INDICATORS = [
   },
 ];
 
+const POSTPARTUM_FIELDS = [
+  ["mothers_monitored", "Mothers monitored (source count)"],
+  ["total_visits", "Total postpartum visits"],
+  ["reviewed_visits", "Reviewed visits"],
+  ["pending_visits", "Pending review"],
+  ["returned_visits", "Returned visits"],
+  ["scheduled_followups", "Mothers with scheduled follow-ups (source count)"],
+  ["overdue_followups", "Mothers with overdue follow-ups (source count)"],
+];
+
+const postpartumCount = (value) =>
+  value != null &&
+  value !== "" &&
+  typeof value !== "boolean" &&
+  Number.isSafeInteger(Number(value)) &&
+  Number(value) >= 0
+    ? Number(value)
+    : "Not available";
+
 const FP_GROUPS = [
   ["current_users", "Current Users"],
   ["new_acceptors", "New Acceptors"],
@@ -493,6 +512,48 @@ function BnsChildIndicators({ data }) {
   );
 }
 
+function MaternalPostpartumIndicators({ data }) {
+  const pp = data?.maternal_postpartum_indicators;
+  const available = Number(pp?.included_source_reports) > 0;
+  return (
+    <div className="mt-5 space-y-3 border-t border-slate-200 pt-4">
+      <h4 className="text-sm font-bold text-slate-800">
+        Maternal Postpartum Monitoring (Supplementary)
+      </h4>
+      <p className="text-xs text-slate-600">
+        {available
+          ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} reviewed BHW reports included.`
+          : "Postpartum data unavailable in this report."}
+      </p>
+      {Number(pp?.excluded_source_reports) > 0 && (
+        <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">
+          Incomplete coverage: {pp.excluded_source_reports} source reports
+          excluded.
+        </p>
+      )}
+      <DataTable
+        headers={["Indicator", "Reported Total"]}
+        rows={POSTPARTUM_FIELDS.map(([key, label]) => ({
+          key,
+          cells: [
+            label,
+            available ? postpartumCount(pp[key]) : "Not available",
+          ],
+        }))}
+      />
+      {Array.isArray(pp?.cutoff_dates) && pp.cutoff_dates.length > 0 && (
+        <p className="text-xs text-slate-600">
+          Follow-up cutoffs: {pp.cutoff_dates.join(", ")}.
+        </p>
+      )}
+      <p className="text-xs leading-5 text-slate-600">
+        Mother counts are summed source counts, not unique district patients.
+        Review statuses reflect source generation.
+      </p>
+    </div>
+  );
+}
+
 function FamilyPlanningTable({ data }) {
   const familyPlanning = isObject(data?.family_planning)
     ? data.family_planning
@@ -737,6 +798,7 @@ function FhsisReportDocument({
           description="Consolidated maternal and community indicators submitted by BHW workers."
         >
           <ObjectIndicators data={bhwData} sections={BHW_INDICATORS} />
+          <MaternalPostpartumIndicators data={bhwData} />
         </ReportSection>
 
         <ReportSection

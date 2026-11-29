@@ -33,6 +33,10 @@ import {
   deleteBhwMonitoringDraft,
 } from "../../lib/bhwMonitoringDrafts";
 import {
+  cachedPostpartumVisits,
+  refreshPostpartumVisits,
+  queuePostpartumSave,
+  queuePostpartumDelete,
   cachedAncVisits,
   cachedHomeVisits,
   refreshMonitoringVisits,
@@ -187,6 +191,7 @@ function BhwPregnantMonitoring() {
     }
   };
 
+  const [phase, setPhase] = useState("all");
   const [pregnantWomen, setPregnantWomen] = useState([]);
   const [online, setOnline] = useState(navigator.onLine);
   const [pending, setPending] = useState(0);
@@ -231,34 +236,76 @@ function BhwPregnantMonitoring() {
   const [smsTarget, setSmsTarget] = useState(null);
   const [smsSending, setSmsSending] = useState(false);
 
-  const phToday = () =>
-    new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Manila",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
-
-  const latestAnc = (records) =>
-    [...records].sort(
-      (a, b) =>
-        Number(b.visit_number || 0) - Number(a.visit_number || 0) ||
-        String(b.visit_date || "").localeCompare(String(a.visit_date || "")),
-    )[0] || null;
-
-  const missedAnc = (visit) =>
-    Boolean(
-      visit?.next_visit_date &&
-      String(visit.next_visit_date).slice(0, 10) < phToday() &&
-      (!visit.visit_date ||
-        String(visit.visit_date).slice(0, 10) <
-          String(visit.next_visit_date).slice(0, 10)),
+  const [smsConsent, setSmsConsent] = useState(false);
+  const [ancByPregnancy, setAncByPregnancy] = useState({});
+  const [ancReady, setAncReady] = useState(false);
+  const [ancError, setAncError] = useState("");
+  const smsLock = useRef(false);
+  const historyEpoch = useRef(0);
+  const phToday = () => {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Manila",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      })
+        .formatToParts(new Date())
+        .map((p) => [p.type, p.value]),
     );
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
+  const dateOnly = (value) => String(value || "").slice(0, 10);
+  const eligible = (p) =>
+    !pregnancyClosed(p) &&
+    ["active", "for_review", "high_risk", "referred"].includes(
+      String(p?.status || "active").toLowerCase(),
+    );
+  const ancStatus = (p, v) => {
+    if (!eligible(p))
+      return p?.date_of_delivery &&
+        ["active", "for_review", "high_risk", "referred"].includes(
+          String(p.status).toLowerCase(),
+        )
+        ? "Review pregnancy outcome"
+        : "Not applicable";
+    if (!v?.next_visit_date) return "No schedule";
+    const start = dateOnly(v.visit_date),
+      due = dateOnly(v.next_visit_date);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(start) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(due) ||
+      due <= start
+    )
+      return "Invalid schedule";
+    const days = (Date.parse(due) - Date.parse(phToday())) / 86400000;
+    return days < 0
+      ? "Missed ANC"
+      : days === 0
+        ? "Due today"
+        : days <= 7
+          ? "Upcoming"
+          : "Scheduled";
+  };
+  const missedAnc = (visit) =>
+    ancStatus({ status: "active" }, visit) === "Missed ANC";
+  const openSms = (woman, visit) => {
+    setSmsConsent(false);
+    setSmsError("");
+    setSmsSuccess("");
+    setSmsTarget({
+      pregnancyId: woman.pregnancy.id,
+      visitId: visit.id,
+      scheduledDate: dateOnly(visit.next_visit_date),
+      name: getFullName(woman),
+    });
+  };
 
-  const smsLogFor = (pregnancyId, scheduledDate) => {
+  const smsLogFor = (pregnancyId, scheduledDate, visitId) => {
     const matches = smsLogs.filter(
       (log) =>
         String(log.pregnant_woman_id) === String(pregnancyId) &&
+        String(log.anc_visit_id) === String(visitId) &&
         String(log.scheduled_date || "").slice(0, 10) ===
           String(scheduledDate || "").slice(0, 10),
     );
@@ -275,6 +322,7 @@ function BhwPregnantMonitoring() {
       setSmsError("Connect to the internet to verify SMS status.");
       return;
     }
+    const epoch = ++historyEpoch.current;
     setSmsLoading(true);
     setSmsError("");
     try {
@@ -298,17 +346,29 @@ function BhwPregnantMonitoring() {
         if (data?.error) throw new Error(data.error);
         logs.push(...(data?.logs || []));
       }
-      setSmsLogs(logs);
+      if (epoch === historyEpoch.current) setSmsLogs(logs);
     } catch (error) {
       console.error("BHW monitoring SMS history:", error);
-      setSmsError(error?.message || "SMS status unavailable.");
+      if (epoch === historyEpoch.current)
+        setSmsError(error?.message || "SMS status unavailable.");
     } finally {
-      setSmsLoading(false);
+      if (epoch === historyEpoch.current) setSmsLoading(false);
     }
   };
 
   const sendManualSms = async () => {
-    if (!smsTarget || smsSending || !navigator.onLine) return;
+    if (
+      !smsTarget ||
+      smsLock.current ||
+      !smsConsent ||
+      !navigator.onLine ||
+      user?.role !== "bhw" ||
+      !ancReady ||
+      smsLoading ||
+      smsError
+    )
+      return;
+    smsLock.current = true;
     setSmsSending(true);
     setSmsError("");
     try {
@@ -318,7 +378,11 @@ function BhwPregnantMonitoring() {
         "send-missed-anc-sms-manual",
         {
           headers: { "x-mchms-session": token },
-          body: { pregnancy_id: smsTarget.pregnancyId },
+          body: {
+            pregnancy_id: smsTarget.pregnancyId,
+            anc_visit_id: smsTarget.visitId,
+            scheduled_date: smsTarget.scheduledDate,
+          },
         },
       );
       if (error) {
@@ -339,14 +403,15 @@ function BhwPregnantMonitoring() {
         ...previous,
       ]);
       setSmsSuccess(
-        `SMS reminder successfully submitted for ${smsTarget.name}. The provider accepted the request; delivery is not yet confirmed.`,
+        `SMS reminder successfully submitted for ${smsTarget.name}.`,
       );
       setSmsTarget(null);
       // Keep optimistic status even if history refresh fails.
-      await loadSmsHistory([smsTarget.pregnancyId]);
+      await loadSmsHistory(pregnantWomen.map((w) => w.pregnancy?.id));
     } catch (error) {
       setSmsError(error?.message || "Unable to send SMS reminder.");
     } finally {
+      smsLock.current = false;
       setSmsSending(false);
     }
   };
@@ -656,10 +721,49 @@ function BhwPregnantMonitoring() {
     if (online && user?.id) runSync();
   }, [online, user?.id]);
   useEffect(() => {
-    if (online && selectedWoman?.pregnancy?.id) {
-      void loadSmsHistory([selectedWoman.pregnancy.id]);
-    }
-  }, [online]);
+    let cancelled = false;
+    setAncReady(false);
+    setAncError("");
+    if (!online || user?.role !== "bhw" || loading) return;
+    const ids = [
+      ...new Set(
+        pregnantWomen
+          .map((w) => Number(w.pregnancy?.id))
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    ];
+    (async () => {
+      try {
+        const map = {};
+        for (const id of ids) {
+          const { data, error } = await supabase
+            .from("pregnant_woman_visits")
+            .select(
+              "id,pregnant_woman_id,visit_number,visit_date,next_visit_date",
+            )
+            .eq("pregnant_woman_id", id)
+            .order("visit_date", { ascending: false, nullsFirst: false })
+            .order("visit_number", { ascending: false, nullsFirst: false })
+            .order("id", { ascending: false })
+            .limit(1);
+          if (error) throw error;
+          if (cancelled) return;
+          map[id] = data?.[0] || null;
+        }
+        if (cancelled) return;
+        setAncByPregnancy(map);
+        await loadSmsHistory(ids);
+        if (!cancelled) setAncReady(true);
+      } catch (error) {
+        if (!cancelled)
+          setAncError(error.message || "Unable to verify ANC appointments.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      historyEpoch.current++;
+    };
+  }, [online, user?.id, pregnantWomen, loading]);
 
   const runSync = async () => {
     if (!user?.id || !navigator.onLine || syncing) return;
@@ -742,9 +846,9 @@ function BhwPregnantMonitoring() {
   const openWoman = async (woman) => {
     setSelectedWoman(woman);
     setShowDetailsModal(true);
-    setSmsLogs([]);
+    setVisits([]);
+    setHomeVisits([]);
     setSmsSuccess("");
-    void loadSmsHistory([woman.pregnancy.id]);
     void auditMonitoring(
       "bhw_pregnancy_monitoring_viewed",
       "pregnant_women",
@@ -1128,6 +1232,8 @@ function BhwPregnantMonitoring() {
   // =====================================================
 
   const openAddHomeVisit = async () => {
+    if (pregnancyClosed(selectedWoman?.pregnancy))
+      return alert("Prenatal visits are closed for this pregnancy.");
     if (!selectedWoman?.pregnancy?.id) return;
     const used = homeVisits.map((v) => Number(v.visit_number));
     const next = [1, 2, 3, 4].find((n) => !used.includes(n));
@@ -1290,9 +1396,16 @@ function BhwPregnantMonitoring() {
   const filteredWomen = useMemo(() => {
     const text = search.toLowerCase().trim();
 
-    if (!text) return pregnantWomen;
+    const scoped = pregnantWomen.filter(
+      (w) =>
+        phase === "all" ||
+        (phase === "postpartum"
+          ? postpartumEligible(w.pregnancy)
+          : !pregnancyClosed(w.pregnancy)),
+    );
+    if (!text) return scoped;
 
-    return pregnantWomen.filter((woman) => {
+    return scoped.filter((woman) => {
       const fullName = [woman.first_name, woman.middle_name, woman.last_name]
         .filter(Boolean)
         .join(" ")
@@ -1307,7 +1420,7 @@ function BhwPregnantMonitoring() {
           .includes(text)
       );
     });
-  }, [pregnantWomen, search]);
+  }, [pregnantWomen, search, phase]);
 
   const getFullName = (woman) =>
     [woman.first_name, woman.middle_name, woman.last_name]
@@ -1345,7 +1458,7 @@ function BhwPregnantMonitoring() {
 
           <p className="text-gray-500 mt-1">
             Monitor pregnancy registration, home visits, antenatal care, and
-            pregnancy outcomes.
+            pregnancy outcomes and postpartum follow-up.
           </p>
         </div>
 
@@ -1402,6 +1515,19 @@ function BhwPregnantMonitoring() {
                 The message is sent through Semaphore. Acceptance does not
                 confirm delivery.
               </p>
+              <label className="mt-4 flex items-start gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={smsConsent}
+                  onChange={(e) => setSmsConsent(e.target.checked)}
+                  disabled={smsSending}
+                />
+                I confirm the resident authorized reminders to their registered
+                mobile number.
+              </label>
+              {smsError && (
+                <p className="mt-3 text-sm text-red-600">{smsError}</p>
+              )}
               <div className="mt-5 flex justify-end gap-3">
                 <button
                   type="button"
@@ -1413,7 +1539,14 @@ function BhwPregnantMonitoring() {
                 </button>
                 <button
                   type="button"
-                  disabled={smsSending || !online}
+                  disabled={
+                    smsSending ||
+                    !online ||
+                    !smsConsent ||
+                    !ancReady ||
+                    smsLoading ||
+                    Boolean(smsError)
+                  }
                   onClick={sendManualSms}
                   className="rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
@@ -1590,6 +1723,22 @@ function BhwPregnantMonitoring() {
             SEARCH
         ===================================================== */}
 
+        <div className="flex flex-wrap gap-2">
+          {[
+            ["all", "All records"],
+            ["prenatal", "Prenatal"],
+            ["postpartum", "Postpartum"],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setPhase(value)}
+              className={`rounded-lg border px-4 py-2 text-sm ${phase === value ? "bg-pink-600 text-white" : "bg-white text-gray-700"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="relative">
           <Search
             size={19}
@@ -1605,6 +1754,11 @@ function BhwPregnantMonitoring() {
           />
         </div>
 
+        {ancError && (
+          <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+            {ancError}
+          </p>
+        )}
         {/* =====================================================
             TABLE
         ===================================================== */}
@@ -1661,6 +1815,20 @@ function BhwPregnantMonitoring() {
                 <tbody className="divide-y divide-gray-100">
                   {filteredWomen.map((woman) => {
                     const pregnancy = woman.pregnancy || {};
+                    const latest = ancByPregnancy[pregnancy.id];
+                    const status = ancStatus(pregnancy, latest);
+                    const log = smsLogFor(
+                      pregnancy.id,
+                      latest?.next_visit_date,
+                      latest?.id,
+                    );
+                    const canSend =
+                      online &&
+                      ancReady &&
+                      !smsLoading &&
+                      !smsError &&
+                      !log &&
+                      status === "Missed ANC";
 
                     return (
                       <tr key={pregnancy.id} className="hover:bg-gray-50">
@@ -1703,13 +1871,47 @@ function BhwPregnantMonitoring() {
                             <ClipboardList size={14} />
                             {woman.visit_count || 0}/8
                           </span>
+                          <div className="mt-1 text-xs font-medium text-gray-700">
+                            {!online
+                              ? "Offline — unverified"
+                              : ancError
+                                ? "ANC unavailable"
+                                : !ancReady
+                                  ? "Checking ANC..."
+                                  : status}
+                          </div>
+                          {ancReady && latest?.next_visit_date && (
+                            <div className="text-xs text-gray-500">
+                              Next: {latest.next_visit_date}
+                            </div>
+                          )}
+                          {ancReady && status === "Missed ANC" && (
+                            <div className="text-xs text-gray-600">
+                              {smsError
+                                ? "SMS status unavailable"
+                                : log?.status === "sent"
+                                  ? "SMS accepted"
+                                  : log
+                                    ? `SMS ${log.status}`
+                                    : "Not sent"}
+                            </div>
+                          )}
                         </td>
 
                         <td className="px-6 py-4">
                           <StatusBadge status={pregnancy.status} />
                         </td>
                         <td className="px-6 py-4">
-                          <div className="flex justify-end">
+                          <div className="flex flex-wrap justify-end gap-2">
+                            {canSend && (
+                              <button
+                                type="button"
+                                onClick={() => openSms(woman, latest)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-pink-600 px-3 py-2 text-xs font-semibold text-white"
+                              >
+                                <Send size={13} /> Send SMS
+                              </button>
+                            )}
                             <button
                               onClick={() => openWoman(woman)}
                               title="View Pregnancy Monitoring"
@@ -1910,15 +2112,16 @@ function BhwPregnantMonitoring() {
                       </div>
                     </div>
 
-                    {homeVisits.length < 4 && (
-                      <button
-                        onClick={openAddHomeVisit}
-                        className="inline-flex items-center gap-2 px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-medium"
-                      >
-                        <Plus size={16} />
-                        Add Home Visit
-                      </button>
-                    )}
+                    {!pregnancyClosed(selectedWoman.pregnancy) &&
+                      homeVisits.length < 4 && (
+                        <button
+                          onClick={openAddHomeVisit}
+                          className="inline-flex items-center gap-2 px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-medium"
+                        >
+                          <Plus size={16} />
+                          Add Home Visit
+                        </button>
+                      )}
                   </div>
 
                   {loadingHomeVisits ? (
@@ -1934,8 +2137,9 @@ function BhwPregnantMonitoring() {
                       </p>
 
                       <button
+                        disabled={pregnancyClosed(selectedWoman.pregnancy)}
                         onClick={openAddHomeVisit}
-                        className="mt-4 inline-flex items-center gap-2 text-sm text-green-600 font-medium"
+                        className="disabled:opacity-40 mt-4 inline-flex items-center gap-2 text-sm text-green-600 font-medium"
                       >
                         <Plus size={16} />
                         Record First Home Visit
@@ -2081,21 +2285,14 @@ function BhwPregnantMonitoring() {
                   {selectedWoman?.pregnancy?.id && (
                     <div className="border-b border-gray-200 bg-white px-5 py-4">
                       {(() => {
-                        const latest = latestAnc(visits);
+                        const latest =
+                          ancByPregnancy[selectedWoman.pregnancy.id];
                         const overdue = missedAnc(latest);
-                        const closed = [
-                          "delivered",
-                          "miscarriage",
-                          "stillbirth",
-                          "inactive",
-                        ].includes(
-                          String(
-                            selectedWoman.pregnancy.status || "",
-                          ).toLowerCase(),
-                        );
+                        const closed = !eligible(selectedWoman.pregnancy);
                         const log = smsLogFor(
                           selectedWoman.pregnancy.id,
                           latest?.next_visit_date,
+                          latest?.id,
                         );
                         return (
                           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2116,8 +2313,8 @@ function BhwPregnantMonitoring() {
                               >
                                 {!online
                                   ? "Offline — status unverified"
-                                  : smsLoading
-                                    ? "Checking..."
+                                  : smsLoading || !ancReady
+                                    ? ancError || "Checking..."
                                     : smsError
                                       ? "Status unavailable"
                                       : !latest
@@ -2141,6 +2338,7 @@ function BhwPregnantMonitoring() {
                                 )}
                             </div>
                             {online &&
+                              ancReady &&
                               !smsLoading &&
                               !smsError &&
                               overdue &&
@@ -2148,14 +2346,7 @@ function BhwPregnantMonitoring() {
                               !log && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setSmsTarget({
-                                      pregnancyId: selectedWoman.pregnancy.id,
-                                      visitId: latest.id,
-                                      scheduledDate: latest.next_visit_date,
-                                      name: getFullName(selectedWoman),
-                                    })
-                                  }
+                                  onClick={() => openSms(selectedWoman, latest)}
                                   className="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-3 py-2 text-sm font-medium text-white hover:bg-pink-700"
                                 >
                                   <Send size={15} /> Send SMS
@@ -2166,6 +2357,12 @@ function BhwPregnantMonitoring() {
                       })()}
                     </div>
                   )}
+                  <AncIntake
+                    key={selectedWoman.pregnancy.id}
+                    pregnancy={selectedWoman.pregnancy}
+                    user={user}
+                    online={online}
+                  />
                   {loadingVisits ? (
                     <div className="p-10 text-center text-gray-500">
                       Loading ANC visits...
@@ -2357,6 +2554,18 @@ function BhwPregnantMonitoring() {
                     />
                   </div>
                 </section>
+                {postpartumEligible(selectedWoman.pregnancy) && (
+                  <PostpartumVisits
+                    key={selectedWoman.pregnancy.id}
+                    pregnancy={selectedWoman.pregnancy}
+                    user={user}
+                    online={online}
+                    onPending={async () =>
+                      setPending(await pendingMonitoringCount(user.id))
+                    }
+                    syncing={syncing}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -3875,4 +4084,435 @@ function CheckField({ label, name, checked, onChange }) {
   );
 }
 
+function pregnancyClosed(p) {
+  return (
+    ["delivered", "miscarriage", "stillbirth", "inactive"].includes(
+      String(p?.status || "").toLowerCase(),
+    ) || Boolean(p?.date_of_delivery)
+  );
+}
+function postpartumEligible(p) {
+  return (
+    ["delivered", "miscarriage", "stillbirth"].includes(
+      String(p?.status || "").toLowerCase(),
+    ) && Boolean(p?.date_of_delivery)
+  );
+}
+
+function PostpartumVisits({ pregnancy, user, online, onPending, syncing }) {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const blank = () => ({
+    visit_date: today,
+    findings: "",
+    danger_signs: "",
+    action_taken: "",
+    next_visit_date: "",
+  });
+  const [form, setForm] = useState(blank);
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [visible, setVisible] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      setError("");
+      setRows(await cachedPostpartumVisits(user.id, pregnancy.id));
+      if (online) setRows(await refreshPostpartumVisits(user.id, pregnancy.id));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (!syncing) void load();
+  }, [online, pregnancy.id, syncing]);
+  const save = async (e) => {
+    e.preventDefault();
+    if (busy || syncing) return;
+    if (
+      form.visit_date < pregnancy.date_of_delivery ||
+      form.visit_date > today ||
+      (form.next_visit_date && form.next_visit_date <= form.visit_date)
+    )
+      return setError("Check the visit and follow-up dates.");
+    setBusy(true);
+    setError("");
+    try {
+      await queuePostpartumSave(user.id, pregnancy.id, editing, form);
+      setVisible(false);
+      setEditing(null);
+      setForm(blank());
+      setRows(await cachedPostpartumVisits(user.id, pregnancy.id));
+      await onPending();
+      if (navigator.onLine) {
+        try {
+          await syncMonitoringQueue(user.id);
+          await load();
+        } finally {
+          await onPending();
+        }
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="rounded-xl border border-pink-200 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-pink-50 p-5">
+        <div>
+          <h3 className="font-semibold text-gray-800">
+            Maternal Postpartum Monitoring
+          </h3>
+          <p className="text-sm text-gray-600">
+            BHW observations for Midwife review
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={busy || syncing}
+          onClick={() => {
+            setForm(blank());
+            setEditing(null);
+            setVisible(true);
+          }}
+          className="rounded-lg bg-pink-600 px-4 py-2 text-white disabled:opacity-50"
+        >
+          Add postpartum visit
+        </button>
+      </div>
+      <div className="space-y-4 p-5">
+        {!online && (
+          <p className="text-sm text-amber-700">
+            Offline mode: saved visits remain on this device until
+            synchronization.
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-red-700">
+            {error}
+          </p>
+        )}
+        {visible && (
+          <form onSubmit={save} className="space-y-3 rounded-lg border p-4">
+            {[
+              ["visit_date", "Visit date"],
+              ["next_visit_date", "Next follow-up date"],
+            ].map(([name, label]) => (
+              <label key={name} className="block text-sm">
+                {label}
+                <input
+                  type="date"
+                  required={name === "visit_date"}
+                  value={form[name]}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, [name]: e.target.value }))
+                  }
+                  className="block w-full rounded-lg border p-2"
+                />
+              </label>
+            ))}
+            {[
+              ["findings", "Maternal observations"],
+              ["danger_signs", "Reported or observed danger signs"],
+              ["action_taken", "Action taken / referral"],
+            ].map(([name, label]) => (
+              <label key={name} className="block text-sm">
+                {label}
+                <textarea
+                  required={name === "findings"}
+                  value={form[name]}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, [name]: e.target.value }))
+                  }
+                  className="block w-full rounded-lg border p-2"
+                  rows={3}
+                />
+              </label>
+            ))}
+            <p className="text-xs text-gray-600">
+              Document observations only. Urgent danger signs require immediate
+              referral; do not wait for electronic review.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={busy || syncing}
+                className="rounded-lg bg-pink-600 px-4 py-2 text-white disabled:opacity-50"
+              >
+                {busy ? "Saving..." : "Save for review"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setVisible(false)}
+                className="rounded-lg border px-4 py-2"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+        {loading ? (
+          <p>Loading postpartum visits...</p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            {online
+              ? "No postpartum visits loaded."
+              : "No cached postpartum visits. Connect to refresh."}
+          </p>
+        ) : (
+          rows.map((row) => (
+            <article
+              key={row.id}
+              className="rounded-lg border p-4 text-sm space-y-2"
+            >
+              <div className="flex justify-between">
+                <strong>{row.visit_date}</strong>
+                <span>{row._pending ? "Pending sync" : row.review_status}</span>
+              </div>
+              <p>Observations: {row.findings || "—"}</p>
+              <p>Danger signs: {row.danger_signs || "Not documented"}</p>
+              <p>Action: {row.action_taken || "—"}</p>
+              <p>Next follow-up: {row.next_visit_date || "—"}</p>
+              {row.review_notes && <p>Midwife notes: {row.review_notes}</p>}
+              {String(row.recorded_by) === String(user.id) &&
+                ["pending", "returned"].includes(row.review_status) && (
+                  <button
+                    type="button"
+                    disabled={busy || syncing}
+                    className="text-pink-700 underline"
+                    onClick={() => {
+                      setEditing(row);
+                      setForm(
+                        Object.fromEntries(
+                          Object.keys(blank()).map((k) => [k, row[k] ?? ""]),
+                        ),
+                      );
+                      setVisible(true);
+                    }}
+                  >
+                    Edit visit
+                  </button>
+                )}
+            </article>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
 export default BhwPregnantMonitoring;
+
+const ancVitalFields = [
+  ["respiratory_rate", "Respiratory Rate"],
+  ["systolic_bp", "Systolic BP"],
+  ["diastolic_bp", "Diastolic BP"],
+  ["pulse_rate", "Pulse Rate"],
+  ["temperature", "Temperature (°C)"],
+  ["fundal_height_cm", "Fundal Height (cm)"],
+  ["weight_kg", "Weight (kg)"],
+  ["fetal_heart_rate", "Fetal Heart Rate"],
+  ["hemoglobin", "Hemoglobin"],
+  ["urine_protein", "Urine Protein"],
+  ["edema", "Edema"],
+];
+function AncIntake({ pregnancy, user, online, onAssess }) {
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ visit_date: "", edema: "" });
+  const requestId = useRef(null);
+  const lock = useRef(false);
+  const rpc = async (name, args = {}) => {
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token) throw new Error("Please sign in again.");
+    const { data, error } = await supabase.rpc(name, {
+      p_token: token,
+      p_pregnancy_id: pregnancy.id,
+      ...args,
+    });
+    if (error) throw error;
+    return data;
+  };
+  const refresh = async () => {
+    setError("");
+    try {
+      setRows((await rpc("mchms_anc_intake_list")) || []);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  useEffect(() => {
+    setRows([]);
+    setForm({ visit_date: "", edema: "" });
+    requestId.current = null;
+    if (online) void refresh();
+  }, [pregnancy.id, online]);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (lock.current || !online) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      if (!requestId.current) requestId.current = crypto.randomUUID();
+      await rpc("mchms_anc_intake_submit", {
+        p_request_id: requestId.current,
+        p_data: form,
+      });
+      requestId.current = null;
+      setForm({ visit_date: "", edema: "" });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  const active =
+    ["active", "for_review", "high_risk", "referred"].includes(
+      pregnancy.status || "active",
+    ) && !pregnancy.date_of_delivery;
+  return (
+    <section className="rounded-xl border bg-white p-5 space-y-4">
+      <div className="flex justify-between items-center">
+        <h3 className="font-semibold">ANC vital signs — BHW handoff</h3>
+        <button
+          type="button"
+          disabled={!online || busy}
+          onClick={refresh}
+          className="text-blue-700 text-sm"
+        >
+          Refresh submissions
+        </button>
+      </div>
+      {!online && (
+        <p className="text-amber-700 text-sm">
+          Internet connection required for ANC handoff.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-red-700 text-sm">
+          {error}
+        </p>
+      )}
+      {user?.role === "bhw" &&
+        active &&
+        online &&
+        !rows.some((r) => r.status === "pending") && (
+          <form onSubmit={submit} className="space-y-3">
+            <label className="block text-sm">
+              Visit date
+              <input
+                required
+                type="date"
+                value={form.visit_date}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, visit_date: e.target.value }))
+                }
+                className="block border rounded p-2"
+              />
+            </label>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {ancVitalFields.map(([key, label]) => (
+                <label key={key} className="text-sm">
+                  {label}
+                  {key === "edema" ? (
+                    <select
+                      className="block w-full border rounded p-2"
+                      value={form[key] ?? ""}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, [key]: e.target.value }))
+                      }
+                    >
+                      <option value="">Not assessed</option>
+                      <option value="true">Present</option>
+                      <option value="false">Absent</option>
+                    </select>
+                  ) : (
+                    <input
+                      className="block w-full border rounded p-2"
+                      type={key === "urine_protein" ? "text" : "number"}
+                      step={
+                        [
+                          "temperature",
+                          "fundal_height_cm",
+                          "weight_kg",
+                          "hemoglobin",
+                        ].includes(key)
+                          ? "any"
+                          : "1"
+                      }
+                      value={form[key] ?? ""}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, [key]: e.target.value }))
+                      }
+                    />
+                  )}
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-gray-500">
+              Leave unavailable measurements blank. Record only measurements or
+              results obtained under health center protocols.
+            </p>
+            <button
+              disabled={busy}
+              className="rounded-lg bg-blue-600 text-white px-4 py-2"
+            >
+              {busy ? "Submitting..." : "Submit vital signs to Midwife"}
+            </button>
+          </form>
+        )}
+      {rows.map((r) => (
+        <div key={r.id} className="border rounded-lg p-3 space-y-2">
+          <div className="flex justify-between">
+            <strong>{r.visit_date}</strong>
+            <span className="text-sm">
+              {r.status === "pending" ? "Pending assessment" : "Completed"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
+            {ancVitalFields.map(([k, l]) => (
+              <div key={k}>
+                {l}:{" "}
+                {r.vitals[k] == null
+                  ? "Not recorded"
+                  : k === "edema"
+                    ? r.vitals[k]
+                      ? "Present"
+                      : "Absent"
+                    : String(r.vitals[k])}
+              </div>
+            ))}
+          </div>
+          {user?.role === "midwife" &&
+            active &&
+            online &&
+            r.status === "pending" && (
+              <button
+                type="button"
+                onClick={() => onAssess(r)}
+                className="bg-teal-700 text-white rounded px-3 py-2"
+              >
+                Continue ANC assessment
+              </button>
+            )}
+        </div>
+      ))}
+    </section>
+  );
+}
