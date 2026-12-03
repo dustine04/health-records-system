@@ -25,7 +25,10 @@ import {
 
 import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
-import { queuePregnancySave } from "../../lib/bhwPregnancyOffline";
+import {
+  getPregnancyCache,
+  queuePregnancySave,
+} from "../../lib/bhwPregnancyOffline";
 import {
   bhwMonitoringDraftKey,
   readBhwMonitoringDraft,
@@ -153,6 +156,47 @@ function monitoringChangeLabel(entry) {
   return `${/delete|remove/.test(action) ? "Delete" : /create|insert|add/.test(action) ? "Add" : "Update"} ${subject.toLowerCase()}`;
 }
 
+// Only explicitly unarchived episodes may appear in monitoring.
+const monitorable = (p) => Boolean(p?.id) && p.is_archived === false;
+
+async function filterMonitoringWomen(userId, women, verifyOnline) {
+  const cache = await getPregnancyCache(userId);
+  const localRecords = new Map(cache.records.map((p) => [String(p.id), p]));
+  const rows = women || [];
+  const verified = new Map();
+  if (verifyOnline) {
+    const ids = [
+      ...new Set(
+        rows
+          .map((w) => String(w.pregnancy?.id))
+          .filter((id) => /^[1-9]\d*$/.test(id)),
+      ),
+    ];
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data, error } = await supabase
+        .from("pregnant_women")
+        .select("id,is_archived")
+        .in("id", ids.slice(i, i + 200));
+      if (error) throw error;
+      for (const p of data || []) verified.set(String(p.id), p.is_archived);
+    }
+  }
+  return rows.flatMap((w) => {
+    const p = w.pregnancy;
+    if (!p?.id) return [];
+    const id = String(p.id);
+    const cached = localRecords.get(id);
+    const archived = verifyOnline
+      ? verified.get(id)
+      : p.is_archived === true || cached?.is_archived === true
+        ? true
+        : (p.is_archived ?? cached?.is_archived);
+    if (archived !== false || (cached?._pending && cached.is_archived === true))
+      return [];
+    return [{ ...w, pregnancy: { ...p, is_archived: false } }];
+  });
+}
+
 function BhwPregnantMonitoring() {
   const storedUser = localStorage.getItem("user");
   const user = storedUser ? JSON.parse(storedUser) : null;
@@ -257,6 +301,7 @@ function BhwPregnantMonitoring() {
   };
   const dateOnly = (value) => String(value || "").slice(0, 10);
   const eligible = (p) =>
+    monitorable(p) &&
     !pregnancyClosed(p) &&
     ["active", "for_review", "high_risk", "referred"].includes(
       String(p?.status || "active").toLowerCase(),
@@ -288,8 +333,12 @@ function BhwPregnantMonitoring() {
           : "Scheduled";
   };
   const missedAnc = (visit) =>
-    ancStatus({ status: "active" }, visit) === "Missed ANC";
+    ancStatus(
+      { id: "preview", is_archived: false, status: "active" },
+      visit,
+    ) === "Missed ANC";
   const openSms = (woman, visit) => {
+    if (!monitorable(woman?.pregnancy)) return;
     setSmsConsent(false);
     setSmsError("");
     setSmsSuccess("");
@@ -359,6 +408,11 @@ function BhwPregnantMonitoring() {
   const sendManualSms = async () => {
     if (
       !smsTarget ||
+      !pregnantWomen.some(
+        (w) =>
+          monitorable(w.pregnancy) &&
+          String(w.pregnancy.id) === String(smsTarget.pregnancyId),
+      ) ||
       smsLock.current ||
       !smsConsent ||
       !navigator.onLine ||
@@ -820,19 +874,25 @@ function BhwPregnantMonitoring() {
     try {
       const cached = await getMonitoringWomen(user.id);
       setLocalAreas(cached.areas);
-      setPregnantWomen(cached.women);
+      setPregnantWomen(
+        await filterMonitoringWomen(user.id, cached.women, false),
+      );
       if (navigator.onLine) {
         try {
           const fresh = await refreshMonitoringWomen(user.id);
           setLocalAreas(fresh.areas);
-          setPregnantWomen(fresh.women);
+          setPregnantWomen(
+            await filterMonitoringWomen(user.id, fresh.women, true),
+          );
           setOfflineError("");
         } catch (error) {
-          setOfflineError(`Showing cached data: ${error.message}`);
+          setPregnantWomen([]);
+          setOfflineError(`Unable to verify archive status: ${error.message}`);
         }
       }
       setPending(await pendingMonitoringCount(user.id));
     } catch (error) {
+      setPregnantWomen([]);
       setOfflineError(error.message || "Unable to load offline data");
     } finally {
       setLoading(false);
@@ -843,7 +903,37 @@ function BhwPregnantMonitoring() {
   // OPEN WOMAN
   // =====================================================
 
+  useEffect(() => {
+    if (loading) return;
+    if (
+      selectedWoman &&
+      !pregnantWomen.some(
+        (w) => String(w.pregnancy.id) === String(selectedWoman.pregnancy.id),
+      )
+    ) {
+      if (draft?.key && draftValues.current) {
+        void saveBhwMonitoringDraft(user, draft.key, draftValues.current).catch(
+          console.error,
+        );
+      }
+      resetDraft();
+      setSelectedWoman(null);
+      setShowDetailsModal(false);
+      setShowVisitModal(false);
+      setShowHomeVisitModal(false);
+      setShowPregnancyInfoModal(false);
+    }
+    if (
+      smsTarget &&
+      !pregnantWomen.some(
+        (w) => String(w.pregnancy.id) === String(smsTarget.pregnancyId),
+      )
+    )
+      setSmsTarget(null);
+  }, [loading, pregnantWomen, selectedWoman, smsTarget]);
+
   const openWoman = async (woman) => {
+    if (!monitorable(woman?.pregnancy)) return;
     setSelectedWoman(woman);
     setShowDetailsModal(true);
     setVisits([]);
@@ -915,6 +1005,7 @@ function BhwPregnantMonitoring() {
   // =====================================================
 
   const openPregnancyInfo = async () => {
+    if (!monitorable(selectedWoman?.pregnancy)) return;
     if (!selectedWoman?.pregnancy?.id) return;
     const pregnancy = selectedWoman.pregnancy;
     const initial = {
@@ -948,6 +1039,10 @@ function BhwPregnantMonitoring() {
   };
 
   const savePregnancyInfo = async (e) => {
+    if (!monitorable(selectedWoman?.pregnancy)) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
 
     if (!selectedWoman || draftLoading || draft?.kind !== "pregnancy") return;
@@ -1232,6 +1327,7 @@ function BhwPregnantMonitoring() {
   // =====================================================
 
   const openAddHomeVisit = async () => {
+    if (!monitorable(selectedWoman?.pregnancy)) return;
     if (pregnancyClosed(selectedWoman?.pregnancy))
       return alert("Prenatal visits are closed for this pregnancy.");
     if (!selectedWoman?.pregnancy?.id) return;
@@ -1250,6 +1346,7 @@ function BhwPregnantMonitoring() {
   };
 
   const openEditHomeVisit = async (visit) => {
+    if (!monitorable(selectedWoman?.pregnancy)) return;
     if (!selectedWoman?.pregnancy?.id) return;
     setEditingHomeVisit(visit);
     setShowHomeVisitModal(true);
@@ -1274,6 +1371,10 @@ function BhwPregnantMonitoring() {
   };
 
   const saveHomeVisit = async (e) => {
+    if (!monitorable(selectedWoman?.pregnancy)) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     if (!selectedWoman || draftLoading || draft?.kind !== "home") return;
     if (!homeVisitForm.visit_number || !homeVisitForm.visit_date) {
@@ -1337,6 +1438,7 @@ function BhwPregnantMonitoring() {
   };
 
   const handleDeleteHomeVisit = async (visit) => {
+    if (!monitorable(selectedWoman?.pregnancy)) return;
     if (!window.confirm(`Delete Home Visit ${visit.visit_number}?`)) return;
     try {
       await queueMonitoringDelete(
@@ -1398,10 +1500,11 @@ function BhwPregnantMonitoring() {
 
     const scoped = pregnantWomen.filter(
       (w) =>
-        phase === "all" ||
-        (phase === "postpartum"
-          ? postpartumEligible(w.pregnancy)
-          : !pregnancyClosed(w.pregnancy)),
+        monitorable(w.pregnancy) &&
+        (phase === "all" ||
+          (phase === "postpartum"
+            ? postpartumEligible(w.pregnancy)
+            : !pregnancyClosed(w.pregnancy))),
     );
     if (!text) return scoped;
 
@@ -4086,16 +4189,20 @@ function CheckField({ label, name, checked, onChange }) {
 
 function pregnancyClosed(p) {
   return (
+    !monitorable(p) ||
     ["delivered", "miscarriage", "stillbirth", "inactive"].includes(
       String(p?.status || "").toLowerCase(),
-    ) || Boolean(p?.date_of_delivery)
+    ) ||
+    Boolean(p?.date_of_delivery)
   );
 }
 function postpartumEligible(p) {
   return (
+    monitorable(p) &&
     ["delivered", "miscarriage", "stillbirth"].includes(
       String(p?.status || "").toLowerCase(),
-    ) && Boolean(p?.date_of_delivery)
+    ) &&
+    Boolean(p?.date_of_delivery)
   );
 }
 
@@ -4137,7 +4244,7 @@ function PostpartumVisits({ pregnancy, user, online, onPending, syncing }) {
   }, [online, pregnancy.id, syncing]);
   const save = async (e) => {
     e.preventDefault();
-    if (busy || syncing) return;
+    if (busy || syncing || !monitorable(pregnancy)) return;
     if (
       form.visit_date < pregnancy.date_of_delivery ||
       form.visit_date > today ||
@@ -4362,7 +4469,7 @@ function AncIntake({ pregnancy, user, online, onAssess }) {
   }, [pregnancy.id, online]);
   const submit = async (e) => {
     e.preventDefault();
-    if (lock.current || !online) return;
+    if (lock.current || !online || !monitorable(pregnancy)) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -4383,9 +4490,11 @@ function AncIntake({ pregnancy, user, online, onAssess }) {
     }
   };
   const active =
+    monitorable(pregnancy) &&
     ["active", "for_review", "high_risk", "referred"].includes(
       pregnancy.status || "active",
-    ) && !pregnancy.date_of_delivery;
+    ) &&
+    !pregnancy.date_of_delivery;
   return (
     <section className="rounded-xl border bg-white p-5 space-y-4">
       <div className="flex justify-between items-center">

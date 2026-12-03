@@ -215,14 +215,16 @@ export default function MidwifeMonthlyReports() {
       const { data: userData, error: userError } = await supabase
         .from("users")
         .select(
-          "id, first_name, middle_name, last_name, username, role, barangay_id, district_id, is_active",
+          "id, first_name, middle_name, last_name, username, role, barangay_id, district_id, is_active, is_retired",
         )
         .eq("role", "bhw")
         .in("barangay_id", barangayIds);
       if (userError) throw userError;
 
       const districtBhwUsers = userData || [];
-      setBhwUsers(districtBhwUsers);
+      setBhwUsers(
+        districtBhwUsers.filter((worker) => worker.is_retired === false),
+      );
 
       if (districtBhwUsers.length === 0) {
         setReports([]);
@@ -263,6 +265,13 @@ export default function MidwifeMonthlyReports() {
       );
       const combinedReports = (reportData || [])
         .filter((report) => userMap.has(String(report.bhw_id)))
+        .filter(
+          (report) =>
+            !(
+              report.status === "draft" &&
+              userMap.get(String(report.bhw_id))?.is_retired === true
+            ),
+        )
         .map((report) => {
           const bhw = userMap.get(String(report.bhw_id));
           return {
@@ -465,11 +474,12 @@ export default function MidwifeMonthlyReports() {
             <UserRound className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />
             <div>
               <p className="font-semibold text-blue-900">
-                BHW accounts in your district
+                Non-retired BHW accounts in your district
               </p>
               <p className="mt-1 text-sm text-blue-800">
                 Reports are shown according to the BHW's assigned barangay and
-                your district, not who created the account.
+                your district, not who created the account. Previously submitted
+                reports from retired workers remain available.
               </p>
             </div>
           </div>
@@ -551,7 +561,7 @@ export default function MidwifeMonthlyReports() {
               </h3>
               <p className="mt-1 max-w-md text-sm text-gray-500">
                 {bhwUsers.length === 0
-                  ? "No BHW accounts are currently assigned to barangays in your district."
+                  ? "No matching reports found; retired workers may still have historical reports."
                   : "No reports from district BHW accounts match the current search and status filter."}
               </p>
               {searchTerm && (
@@ -607,6 +617,11 @@ export default function MidwifeMonthlyReports() {
                               <div className="min-w-0">
                                 <p className="font-semibold text-gray-900">
                                   {getFullName(report.bhw)}
+                                  {report.bhw?.is_retired === true && (
+                                    <span className="ml-2 text-xs font-semibold text-gray-500">
+                                      (Retired BHW)
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-xs text-gray-500">
                                   {report.bhw?.username || "BHW"}
@@ -689,6 +704,11 @@ export default function MidwifeMonthlyReports() {
                           <div className="min-w-0">
                             <p className="truncate font-semibold text-gray-900">
                               {getFullName(report.bhw)}
+                              {report.bhw?.is_retired === true && (
+                                <span className="ml-2 text-xs font-semibold text-gray-500">
+                                  (Retired BHW)
+                                </span>
+                              )}
                             </p>
                             <p className="text-xs text-gray-500">
                               {report.bhw?.username || "BHW"}
@@ -812,6 +832,11 @@ export default function MidwifeMonthlyReports() {
                       <div>
                         <p className="font-semibold text-gray-900">
                           {getFullName(selectedReport.bhw)}
+                          {selectedReport.bhw?.is_retired === true && (
+                            <span className="ml-2 text-xs font-semibold text-gray-500">
+                              (Retired BHW)
+                            </span>
+                          )}
                         </p>
                         <p className="text-sm text-gray-500">
                           {selectedReport.bhw?.username ||
@@ -902,6 +927,11 @@ export default function MidwifeMonthlyReports() {
                               <div className="min-w-0 flex-1">
                                 <p className="font-medium text-gray-900">
                                   {woman.name || "Unnamed pregnant woman"}
+                                  {woman.is_archived === true && (
+                                    <span className="ml-2 text-xs text-gray-500">
+                                      (Archived at reporting)
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-xs text-gray-500">
                                   Pregnancy ID: {woman.pregnant_woman_id || "—"}

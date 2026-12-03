@@ -1,3 +1,4 @@
+import { supabase } from "../../lib/supabase";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Home,
@@ -5,6 +6,7 @@ import {
   Search,
   Edit,
   Trash2,
+  Archive,
   X,
   Users,
   Eye,
@@ -25,10 +27,14 @@ import {
   getHouseholdCache,
   refreshHouseholdCache,
   saveHouseholdLocal,
-  deleteHouseholdLocal,
+  queueHouseholdArchive,
   saveResidentLocal,
-  deleteResidentLocal,
   syncHouseholds,
+  isBlockedLegacy,
+  isRejectedArchive,
+  discardRejectedArchive,
+  verifyArchivePregnancy,
+  resolveLegacyHouseholdDeletes,
 } from "../../lib/bhwHouseholdOffline";
 
 import {
@@ -87,7 +93,7 @@ function describeBhwPending(entry) {
         .join(" ")
     : entry.data?.household_head || entry.data?.household_code;
   return {
-    title: `${isResident ? "Household member" : "Household"} — ${isDelete ? "Delete" : isCreate ? "Add" : "Save / update"}`,
+    title: `${isResident ? "Household member" : "Household"} — ${type.endsWith("-archive") ? (entry.data?.is_archived ? "Archive" : "Restore") : isDelete ? "Blocked legacy deletion" : isCreate ? "Add" : "Save / update"}`,
     detail: name || `Record ID: ${entry.entityId || "Unknown"}`,
   };
 }
@@ -97,6 +103,12 @@ function describeBhwPending(entry) {
 ========================================================= */
 
 const EMPTY_HOUSEHOLD = {
+  head_first_name: "",
+  head_middle_name: "",
+  head_last_name: "",
+  head_sex: "",
+  head_birth_date: "",
+  head_civil_status: "",
   household_code: "",
   household_head: "",
   contact_number: "",
@@ -149,6 +161,44 @@ function FormField({ label, required = false, children }) {
       </label>
       {children}
     </div>
+  );
+}
+
+function isValidContactNumber(value) {
+  return /^09[0-9]{9}$/.test(String(value ?? ""));
+}
+
+function ContactNumberField({ value, onChange }) {
+  const phone = String(value ?? "");
+  const invalid = phone !== "" && !isValidContactNumber(phone);
+
+  return (
+    <FormField label="Contact Number">
+      <input
+        type="tel"
+        name="contact_number"
+        value={phone}
+        onChange={onChange}
+        inputMode="numeric"
+        autoComplete="tel-national"
+        maxLength={11}
+        pattern="09[0-9]{9}"
+        title="Contact number must begin with 09 and contain exactly 11 digits."
+        placeholder="09XXXXXXXXX"
+        aria-invalid={invalid}
+        className={`${inputClass} ${invalid ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`}
+      />
+      <div className="mt-1 flex items-start justify-between gap-2">
+        <p className={`text-xs ${invalid ? "text-red-600" : "text-gray-500"}`}>
+          Contact number must begin with "09" and contain exactly 11 digits.
+        </p>
+        <span
+          className={`shrink-0 text-xs font-medium ${isValidContactNumber(phone) ? "text-green-600" : "text-gray-500"}`}
+        >
+          {phone.length}/11
+        </span>
+      </div>
+    </FormField>
   );
 }
 
@@ -246,6 +296,7 @@ function BhwHousehold() {
   const [pendingChanges, setPendingChanges] = useState([]);
   const [pendingLoading, setPendingLoading] = useState(false);
   const [pendingError, setPendingError] = useState("");
+  const [resolvingLegacy, setResolvingLegacy] = useState(false);
 
   const loadPendingChanges = useCallback(async () => {
     if (!userId) return;
@@ -626,6 +677,7 @@ function BhwHousehold() {
       setHouseholds(cache.households || []);
       setPending(cache.pending || 0);
 
+      setResidents((previous) => previous.length ? (cache.residents?.[String(previous[0].household_id)] || []) : previous);
       setSelectedHousehold((previous) =>
         previous
           ? (cache.households || []).find(
@@ -668,7 +720,7 @@ function BhwHousehold() {
   }, [applyCache, userId]);
 
   const doSync = useCallback(async () => {
-    if (!userId || !navigator.onLine) return;
+    if (!userId || !navigator.onLine || purgeLock.current) return;
 
     setSyncing(true);
 
@@ -678,7 +730,11 @@ function BhwHousehold() {
       if (result.error) {
         setSyncError(result.error);
       } else if (!result.busy) {
-        setSyncError("");
+        setSyncError(
+          result.rejected ? `${result.rejected} archive request(s) rejected due to ongoing pregnancy. Discard them in pending changes.` : result.blocked
+            ? `${result.blocked} legacy deletion request(s) need review. Other changes can sync.`
+            : "",
+        );
 
         try {
           await applyCache(true);
@@ -694,6 +750,37 @@ function BhwHousehold() {
       setSyncing(false);
     }
   }, [userId, applyCache]);
+
+  const resolveLegacy = async (entry = null, convert = false) => {
+    if (syncing || resolvingLegacy) return;
+    let reason = null;
+    if (convert) {
+      reason = window.prompt("Enter the reason for archiving this record:");
+      if (!reason?.trim()) return;
+    }
+    if (
+      !window.confirm(
+        convert
+          ? "Convert this deletion request to an archive? Server validation still applies."
+          : entry
+            ? "Cancel this old deletion request? No database record will be deleted or restored."
+            : "Cancel all blocked legacy deletion requests? Other pending changes and drafts will remain.",
+      )
+    )
+      return;
+    setResolvingLegacy(true);
+    try {
+      await resolveLegacyHouseholdDeletes(userId, entry?.uuid ?? null, reason);
+      await applyCache(false);
+      await loadPendingChanges();
+      if (navigator.onLine) await doSync();
+      await loadPendingChanges();
+    } catch (error) {
+      window.alert(error.message || "Unable to resolve request.");
+    } finally {
+      setResolvingLegacy(false);
+    }
+  };
 
   useEffect(() => {
     if (!userId) return;
@@ -816,7 +903,10 @@ function BhwHousehold() {
     setForm((previous) => {
       const next = {
         ...previous,
-        [name]: value,
+        [name]:
+          name === "contact_number"
+            ? value.replace(/[^0-9]/g, "").slice(0, 11)
+            : value,
       };
 
       draftValuesRef.current = next;
@@ -836,8 +926,23 @@ function BhwHousehold() {
       return;
     }
 
-    if (!form.household_head.trim()) {
-      alert("Please enter the household head.");
+    const isNew = !editingHousehold;
+    if (
+      isNew &&
+      (!form.head_first_name?.trim() ||
+        !form.head_last_name?.trim() ||
+        !form.head_sex ||
+        !form.head_birth_date ||
+        !form.head_civil_status)
+    ) {
+      alert("Please complete the household head information.");
+      return;
+    }
+    if (
+      isNew &&
+      !(new Date(form.head_birth_date + "T00:00:00+08:00") <= new Date())
+    ) {
+      alert("Please enter a valid birth date.");
       return;
     }
 
@@ -845,6 +950,13 @@ function BhwHousehold() {
       !localAreas.some((area) => String(area.id) === String(form.local_area_id))
     ) {
       alert("Please select an assigned Purok/Sitio.");
+      return;
+    }
+
+    if (form.contact_number && !isValidContactNumber(form.contact_number)) {
+      alert(
+        'Contact number must begin with "09" and contain exactly 11 digits.',
+      );
       return;
     }
 
@@ -856,13 +968,28 @@ function BhwHousehold() {
     let savedLocally = false;
 
     try {
-      await saveHouseholdLocal(userId, editingHousehold?.id ?? null, {
-        household_code: form.household_code.trim(),
-        household_head: form.household_head.trim(),
-        contact_number: form.contact_number.trim() || null,
-        address: form.address.trim() || null,
-        local_area_id: Number(form.local_area_id),
-      });
+      const headData = isNew
+        ? {
+            first_name: form.head_first_name.trim(),
+            middle_name: form.head_middle_name?.trim() || null,
+            last_name: form.head_last_name.trim(),
+            sex: form.head_sex,
+            birth_date: form.head_birth_date,
+            civil_status: form.head_civil_status,
+            contact_number: form.contact_number.trim() || null,
+          }
+        : null;
+      await saveHouseholdLocal(
+        userId,
+        editingHousehold?.id ?? null,
+        {
+          household_code: form.household_code.trim(),
+          contact_number: form.contact_number.trim() || null,
+          address: form.address.trim() || null,
+          local_area_id: Number(form.local_area_id),
+        },
+        headData,
+      );
 
       savedLocally = true;
 
@@ -889,22 +1016,101 @@ function BhwHousehold() {
     }
   };
 
-  const handleDelete = async (id) => {
+  const [purging, setPurging] = useState(false);
+  const purgeLock = useRef(false);
+  const permanentlyDelete = async (house, resident = null) => {
     if (
-      !window.confirm(
-        "Delete this household? Deletion may fail during sync if other records reference it.",
-      )
-    ) {
+      purgeLock.current ||
+      user?.role !== "bhw" ||
+      !navigator.onLine ||
+      syncing ||
+      pending ||
+      loading
+    )
       return;
-    }
-
+    if (
+      !(resident || house)?.is_archived ||
+      !localAreas.some((a) => String(a.id) === String(house.local_area_id))
+    )
+      return;
+    if (String((resident || house).id).startsWith("local:"))
+      return alert("Synchronize this record first.");
+    if (
+      window.prompt(
+        "This permanently deletes the archived record. Households must be empty and linked health records must be preserved. Type DELETE to confirm:",
+      ) !== "DELETE"
+    )
+      return;
+    purgeLock.current = true;
+    setPurging(true);
+    let deleted = false;
     try {
-      await deleteHouseholdLocal(userId, id);
-      await updateLocal();
+      if ((await readBhwPendingQueue(userId)).length)
+        throw new Error("Synchronize all pending changes first.");
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Sign in again before deleting records.");
+      const { data, error } = await supabase.rpc("purge_archived_bhw_record", {
+        p_token: token,
+        p_household_id: String(house.id),
+        p_resident_id: resident ? String(resident.id) : null,
+      });
+      if (error) throw error;
+      if (data?.success !== true)
+        throw new Error(
+          "Server did not confirm deletion. Refresh before retrying.",
+        );
+      deleted = true;
+      const cache = await applyCache(true);
+      if (resident) setResidents(cache.residents?.[String(house.id)] || []);
+      else {
+        setShowDetailsModal(false);
+        setSelectedHousehold(null);
+        setResidents([]);
+      }
+      alert("Record permanently deleted.");
+    } catch (error) {
+      alert(
+        deleted
+          ? "Deleted on server, but refresh failed. Refresh before continuing."
+          : `${error.message || "Deletion could not be confirmed. Refresh before retrying."}\n\nIf this record has related records or is a household head, contact the IT Administrator for authorized cleanup.`,
+      );
+    } finally {
+      purgeLock.current = false;
+      setPurging(false);
+    }
+  };
+  const [showArchived, setShowArchived] = useState(false);
+  const [showArchivedMembers, setShowArchivedMembers] = useState(false);
+  const archiveLock = useRef(false);
+  const [checkingArchive, setCheckingArchive] = useState(false);
+  const changeArchive = async (house, resident = null) => {
+    if (!house || archiveLock.current || syncing || purging) return;
+    const archived = !(resident || house).is_archived;
+    archiveLock.current = true;
+    setCheckingArchive(true);
+    try {
+      if (archived) await verifyArchivePregnancy(house.id, resident?.id ?? null);
+    const reason = archived
+      ? window.prompt(
+          "Reason for archiving (medical records will be preserved):",
+        )
+      : null;
+    if (archived && !reason?.trim()) return;
+    if (!archived && !window.confirm("Restore this record?")) return;
+      await queueHouseholdArchive(
+        userId,
+        house.id,
+        resident?.id ?? null,
+        archived,
+        reason,
+      );
+      await updateLocal(house.id);
     } catch (error) {
       alert(error.message);
     }
   };
+  const handleDelete = (id) =>
+    changeArchive(households.find((h) => String(h.id) === String(id)));
 
   /* =====================================================
      VIEW HOUSEHOLD
@@ -934,6 +1140,7 @@ function BhwHousehold() {
       );
       const records = (cache.households || []).filter(
         (h) =>
+          !h.is_archived &&
           allowed.has(String(h.local_area_id)) &&
           (householdId == null || String(h.id) === String(householdId)),
       );
@@ -949,6 +1156,19 @@ function BhwHousehold() {
           );
         }
       }
+      const missingHeads = records.filter(
+        (h) =>
+          !(cache.residents?.[String(h.id)] || []).some(
+            (r) => !r.is_archived && r.is_household_head === true,
+          ),
+      );
+      if (
+        missingHeads.length &&
+        !window.confirm(
+          `${missingHeads.length} household(s) have no registered household head. The population summary may be incomplete. Continue exporting?`,
+        )
+      )
+        return;
       await downloadBhwHouseholdPdf({
         user,
         households: records,
@@ -1040,7 +1260,12 @@ function BhwHousehold() {
     setResidentForm((previous) => {
       const next = {
         ...previous,
-        [name]: type === "checkbox" ? checked : value,
+        [name]:
+          type === "checkbox"
+            ? checked
+            : name === "contact_number"
+              ? value.replace(/[^0-9]/g, "").slice(0, 11)
+              : value,
       };
 
       draftValuesRef.current = next;
@@ -1076,6 +1301,16 @@ function BhwHousehold() {
       !residentForm.birth_date
     ) {
       alert("Please enter first name, last name, and birth date.");
+      return;
+    }
+
+    if (
+      residentForm.contact_number &&
+      !isValidContactNumber(residentForm.contact_number)
+    ) {
+      alert(
+        'Contact number must begin with "09" and contain exactly 11 digits.',
+      );
       return;
     }
 
@@ -1132,28 +1367,18 @@ function BhwHousehold() {
     }
   };
 
-  const handleDeleteResident = async (resident) => {
-    if (
-      !selectedHousehold ||
-      !window.confirm(`Delete ${resident.first_name} ${resident.last_name}?`)
-    ) {
-      return;
-    }
-
-    try {
-      await deleteResidentLocal(userId, selectedHousehold.id, resident.id);
-
-      await updateLocal(selectedHousehold.id);
-    } catch (error) {
-      alert(error.message);
-    }
-  };
+  const handleDeleteResident = (resident) =>
+    changeArchive(selectedHousehold, resident);
+  const visibleResidents = residents.filter(
+    (r) => Boolean(r.is_archived) === showArchivedMembers,
+  );
 
   /* =====================================================
      FILTER HOUSEHOLDS
   ===================================================== */
 
   const filteredHouseholds = households.filter((household) => {
+    if (Boolean(household.is_archived) !== showArchived) return false;
     const searchText = search.toLowerCase();
 
     return (
@@ -1368,6 +1593,13 @@ function BhwHousehold() {
           />
         </div>
 
+        <button
+          type="button"
+          className={buttonSecondary}
+          onClick={() => setShowArchived((v) => !v)}
+        >
+          {showArchived ? "Show active households" : "Show archived households"}
+        </button>
         {/* HOUSEHOLD TABLE */}
 
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
@@ -1465,6 +1697,7 @@ function BhwHousehold() {
                           </button>
                           <button
                             type="button"
+                            disabled={household.is_archived}
                             onClick={() => openEditModal(household)}
                             title="Edit Household"
                             className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
@@ -1474,12 +1707,34 @@ function BhwHousehold() {
 
                           <button
                             type="button"
+                            disabled={checkingArchive || syncing || (!online && !household.is_archived)}
                             onClick={() => handleDelete(household.id)}
-                            title="Delete Household"
+                            title={
+                              household.is_archived
+                                ? "Restore Household"
+                                : "Archive Household"
+                            }
                             className="rounded-lg p-2 text-red-600 hover:bg-red-50"
                           >
-                            <Trash2 size={17} />
+                            <Archive size={17} />
                           </button>
+                          {household.is_archived && (
+                            <button
+                              type="button"
+                              disabled={
+                                !online ||
+                                syncing ||
+                                pending > 0 ||
+                                purging ||
+                                loading
+                              }
+                              onClick={() => permanentlyDelete(household)}
+                              title="Permanently delete (online, no pending changes)"
+                              className="inline-flex items-center gap-1 rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <Trash2 size={17} /> Delete permanently
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1551,9 +1806,47 @@ function BhwHousehold() {
                             </p>
                           </div>
                           <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">
-                            Awaiting sync
+                            {isRejectedArchive(entry) ? "Rejected" : isBlockedLegacy(entry)
+                              ? "Blocked"
+                              : entry.syncStatus === "audit_pending"
+                                ? "Audit pending"
+                                : "Awaiting sync"}
                           </span>
                         </div>
+                        {isRejectedArchive(entry) && (
+                          <div className="mt-3 space-y-2">
+                            <p className="text-sm text-red-700">{entry.rejectionReason}. Record remains active.</p>
+                            <button type="button" className={buttonSecondary} disabled={syncing || resolvingLegacy} onClick={async () => {
+                              if (!window.confirm("Discard this rejected archive request? No medical records will be deleted.")) return;
+                              try {
+                                await discardRejectedArchive(userId, entry.uuid);
+                                await applyCache(false);
+                                await loadPendingChanges();
+                                if (navigator.onLine) await doSync();
+                              } catch (error) { alert(error.message); }
+                            }}>Discard rejected archive</button>
+                          </div>
+                        )}
+                        {isBlockedLegacy(entry) && (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={syncing || resolvingLegacy}
+                              onClick={() => void resolveLegacy(entry)}
+                              className={buttonSecondary}
+                            >
+                              Discard request
+                            </button>
+                            <button
+                              type="button"
+                              disabled={syncing || resolvingLegacy}
+                              onClick={() => void resolveLegacy(entry, true)}
+                              className={buttonSecondary}
+                            >
+                              Convert to archive
+                            </button>
+                          </div>
+                        )}
                         {entry.createdAt && (
                           <p className="mt-2 text-xs text-gray-500">
                             Queued: {formatDraftTime(entry.createdAt)}
@@ -1565,6 +1858,16 @@ function BhwHousehold() {
                 )}
               </div>
               <div className="flex justify-end gap-2 border-t p-4">
+                {pendingChanges.some(isBlockedLegacy) && (
+                  <button
+                    type="button"
+                    disabled={syncing || resolvingLegacy}
+                    onClick={() => void resolveLegacy()}
+                    className={buttonSecondary}
+                  >
+                    Discard all legacy deletions
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void loadPendingChanges()}
@@ -1607,28 +1910,88 @@ function BhwHousehold() {
                 />
               </FormField>
 
-              <FormField label="Household Head" required>
-                <input
-                  type="text"
-                  name="household_head"
-                  value={form.household_head}
-                  onChange={handleChange}
-                  placeholder="Enter household head"
-                  className={inputClass}
-                  required
-                />
-              </FormField>
+              {editingHousehold ? (
+                <FormField label="Household Head">
+                  <input
+                    value={form.household_head || ""}
+                    readOnly
+                    className={inputClass}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    Edit the household head through the household members list.
+                  </p>
+                </FormField>
+              ) : (
+                <div className="col-span-full space-y-3 rounded-xl border border-teal-200 bg-teal-50/40 p-4">
+                  <h4 className="font-semibold text-gray-800">
+                    Household Head Information
+                  </h4>
+                  <p className="text-xs text-gray-600">
+                    Automatically registered as the first resident and included
+                    in the population.
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {[
+                      ["head_first_name", "First Name", "text", true],
+                      ["head_middle_name", "Middle Name", "text", false],
+                      ["head_last_name", "Last Name", "text", true],
+                      ["head_birth_date", "Birth Date", "date", true],
+                    ].map(([field, label, type, required]) => (
+                      <FormField key={field} label={label} required={required}>
+                        <input
+                          name={field}
+                          type={type}
+                          value={form[field] || ""}
+                          onChange={handleChange}
+                          className={inputClass}
+                          required={required}
+                        />
+                      </FormField>
+                    ))}
+                    <FormField label="Sex" required>
+                      <select
+                        name="head_sex"
+                        value={form.head_sex || ""}
+                        onChange={handleChange}
+                        className={inputClass}
+                        required
+                      >
+                        <option value="">Select sex</option>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                      </select>
+                    </FormField>
+                    <FormField label="Civil Status" required>
+                      <select
+                        name="head_civil_status"
+                        value={form.head_civil_status || ""}
+                        onChange={handleChange}
+                        className={inputClass}
+                        required
+                      >
+                        <option value="">Select status</option>
+                        {[
+                          "Single",
+                          "Married",
+                          "Common Law",
+                          "Widowed",
+                          "Separated",
+                          "Divorced",
+                        ].map((status) => (
+                          <option key={status} value={status}>
+                            {status}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                  </div>
+                </div>
+              )}
 
-              <FormField label="Contact Number">
-                <input
-                  type="text"
-                  name="contact_number"
-                  value={form.contact_number}
-                  onChange={handleChange}
-                  placeholder="09XXXXXXXXX"
-                  className={inputClass}
-                />
-              </FormField>
+              <ContactNumberField
+                value={form.contact_number}
+                onChange={handleChange}
+              />
 
               <FormField label="Address">
                 <textarea
@@ -1789,7 +2152,11 @@ function BhwHousehold() {
                     <button
                       type="button"
                       onClick={openAddResidentModal}
-                      disabled={draftLoading || draftBusy}
+                      disabled={
+                        selectedHousehold?.is_archived ||
+                        draftLoading ||
+                        draftBusy
+                      }
                       className={buttonPrimary}
                     >
                       <Plus size={16} />
@@ -1797,11 +2164,20 @@ function BhwHousehold() {
                     </button>
                   </div>
 
+                  <button
+                    type="button"
+                    className={buttonSecondary}
+                    onClick={() => setShowArchivedMembers((v) => !v)}
+                  >
+                    {showArchivedMembers
+                      ? "Show active members"
+                      : "Show archived members"}
+                  </button>
                   {residentsLoading ? (
                     <div className="p-10 text-center text-gray-500">
                       Loading residents...
                     </div>
-                  ) : residents.length === 0 ? (
+                  ) : visibleResidents.length === 0 ? (
                     <div className="p-10 text-center">
                       <Users size={40} className="mx-auto text-gray-300" />
 
@@ -1809,6 +2185,7 @@ function BhwHousehold() {
 
                       <button
                         type="button"
+                        disabled={selectedHousehold?.is_archived}
                         onClick={openAddResidentModal}
                         className="mt-4 inline-flex items-center gap-2 text-sm font-medium text-teal-600"
                       >
@@ -1844,7 +2221,7 @@ function BhwHousehold() {
                         </thead>
 
                         <tbody className="divide-y divide-gray-100">
-                          {residents.map((resident) => (
+                          {visibleResidents.map((resident) => (
                             <tr key={resident.id} className="hover:bg-gray-50">
                               <td className="px-5 py-4">
                                 <div className="flex items-center gap-3">
@@ -1900,6 +2277,10 @@ function BhwHousehold() {
                                     onClick={() =>
                                       openEditResidentModal(resident)
                                     }
+                                    disabled={
+                                      resident.is_archived ||
+                                      selectedHousehold.is_archived
+                                    }
                                     title="Edit Resident"
                                     className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
                                   >
@@ -1911,11 +2292,38 @@ function BhwHousehold() {
                                     onClick={() =>
                                       handleDeleteResident(resident)
                                     }
-                                    title="Delete Resident"
+                                    disabled={checkingArchive || syncing || (!online && !resident.is_archived)}
+                                    title={
+                                      resident.is_archived
+                                        ? "Restore Resident"
+                                        : "Archive Resident"
+                                    }
                                     className="rounded-lg p-2 text-red-600 hover:bg-red-50"
                                   >
-                                    <Trash2 size={17} />
+                                    <Archive size={17} />
                                   </button>
+                                  {resident.is_archived && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        !online ||
+                                        syncing ||
+                                        pending > 0 ||
+                                        purging ||
+                                        loading
+                                      }
+                                      onClick={() =>
+                                        permanentlyDelete(
+                                          selectedHousehold,
+                                          resident,
+                                        )
+                                      }
+                                      title="Permanently delete (online, no pending changes)"
+                                      className="inline-flex items-center gap-1 rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                    >
+                                      <Trash2 size={17} /> Delete permanently
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -2028,6 +2436,7 @@ function BhwHousehold() {
                     <option value="">Select status</option>
                     <option value="Single">Single</option>
                     <option value="Married">Married</option>
+                    <option value="Common Law">Common Law</option>
                     <option value="Widowed">Widowed</option>
                     <option value="Separated">Separated</option>
                     <option value="Divorced">Divorced</option>
@@ -2046,6 +2455,7 @@ function BhwHousehold() {
                     {[
                       "Household Head",
                       "Spouse",
+                      "Common Law",
                       "Son",
                       "Daughter",
                       "Father",
@@ -2067,16 +2477,10 @@ function BhwHousehold() {
 
               {/* CONTACT NUMBER */}
 
-              <FormField label="Contact Number">
-                <input
-                  type="text"
-                  name="contact_number"
-                  value={residentForm.contact_number}
-                  onChange={handleResidentChange}
-                  placeholder="09XXXXXXXXX"
-                  className={inputClass}
-                />
-              </FormField>
+              <ContactNumberField
+                value={residentForm.contact_number}
+                onChange={handleResidentChange}
+              />
 
               {/* HOUSEHOLD HEAD */}
 

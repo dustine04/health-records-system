@@ -36,6 +36,14 @@ const MONTHS = [
 ];
 
 const STATUS = {
+  cho_approved: {
+    label: "Final CHO Approved",
+    className: "bg-emerald-100 text-emerald-800",
+  },
+  returned_by_cho: {
+    label: "Returned by CHO",
+    className: "bg-rose-100 text-rose-800",
+  },
   submitted: {
     label: "Pending Review",
     className: "bg-amber-100 text-amber-800",
@@ -250,13 +258,38 @@ const formatLabel = (value) =>
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (character) => character.toUpperCase());
 
-const displayName = (user) =>
+const baseDisplayName = (user) =>
   [user?.first_name, user?.middle_name, user?.last_name]
     .filter((part) => typeof part === "string" && part.trim())
     .join(" ")
     .trim() ||
   user?.username ||
   `User #${user?.id ?? ""}`;
+
+// Retirement is current account metadata, not a change to the saved report.
+const displayName = (user) =>
+  `${baseDisplayName(user)}${user?.is_retired === true ? " (Retired)" : ""}`;
+
+async function verifyReportActor(user) {
+  if (!user?.id) throw new Error("Please sign in again.");
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, role, district_id, is_active, is_retired")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !data ||
+    data.role !== "nurse" ||
+    data.is_active !== true ||
+    data.is_retired !== false ||
+    String(data.district_id) !== String(user.district_id)
+  ) {
+    throw new Error(
+      "Your account is inactive, retired or no longer authorized. Please sign in again.",
+    );
+  }
+}
 
 const formatDate = (value) => {
   if (!value) return "—";
@@ -850,8 +883,10 @@ function FhsisReportDocument({
         </section>
 
         <p className="text-xs leading-5 text-slate-500">
-          System-generated consolidated report. Please verify the figures and
-          required official form fields before official submission.
+          Historical figures are preserved from the saved report, regardless of
+          subsequent archiving or account retirement. System-generated
+          consolidated report. Please verify the figures and required official
+          form fields before official submission.
         </p>
       </div>
     </div>
@@ -1131,6 +1166,7 @@ export default function NurseFhsisReports() {
     setError("");
 
     try {
+      await verifyReportActor(currentUser);
       const { data: reportRows, error: reportError } = await supabase
         .from("midwife_nurse_fhsis_reports")
         .select(
@@ -1157,7 +1193,14 @@ export default function NurseFhsisReports() {
         )
         .eq("nurse_id", currentUser.id)
         .eq("district_id", currentUser.district_id)
-        .in("status", ["submitted", "reviewed", "returned", "forwarded_to_cho"])
+        .in("status", [
+          "submitted",
+          "reviewed",
+          "returned",
+          "forwarded_to_cho",
+          "cho_approved",
+          "returned_by_cho",
+        ])
         .order("submitted_at", { ascending: false });
 
       if (reportError) throw reportError;
@@ -1173,11 +1216,9 @@ export default function NurseFhsisReports() {
         const { data: midwifeRows, error: midwifeError } = await supabase
           .from("users")
           .select(
-            "id, username, first_name, middle_name, last_name, role, district_id",
+            "id, username, first_name, middle_name, last_name, role, district_id, is_retired",
           )
-          .in("id", midwifeIds)
-          .eq("role", "midwife")
-          .eq("district_id", currentUser.district_id);
+          .in("id", midwifeIds);
 
         if (midwifeError) throw midwifeError;
 
@@ -1197,6 +1238,8 @@ export default function NurseFhsisReports() {
       setDistrictName(district?.name || `District ${currentUser.district_id}`);
     } catch (err) {
       console.error("Failed to load Nurse FHSIS reports:", err);
+      setReports([]);
+      setSelectedReport(null);
       setError(err.message || "Unable to load FHSIS reports.");
     } finally {
       setLoading(false);
@@ -1316,6 +1359,7 @@ export default function NurseFhsisReports() {
     setNotice("");
 
     try {
+      await verifyReportActor(user);
       const now = new Date().toISOString();
       const updatePayload = { status: nextStatus, updated_at: now };
 

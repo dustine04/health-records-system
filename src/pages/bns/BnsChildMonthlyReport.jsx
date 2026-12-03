@@ -48,7 +48,41 @@ function getAgeInMonthsAtReportEnd(birthDate, year, month) {
   if (reportEnd.getDate() < birth.getDate()) {
     months -= 1;
   }
-  return Math.max(months, 0);
+  return months < 0 ? null : months;
+}
+// Archive dates are interpreted in Philippine local time.
+function archiveDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .formatToParts(date)
+    .reduce((a, p) => ({ ...a, [p.type]: p.value }), {});
+}
+function monthEnd(year, month) {
+  return `${year}-${String(month).padStart(2, "0")}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+}
+function presentAtEnd(row, end) {
+  if (row?.is_archived === false) return true;
+  if (row?.is_archived !== true) return false;
+  const d = archiveDate(row.archived_at);
+  return !!d && `${d.year}-${d.month}-${d.day}` > end;
+}
+function createEmptyMonitoring() {
+  return {
+    newborn: [],
+    growth: [],
+    immunization: [],
+    feeding: [],
+    micronutrients: [],
+    deworming: [],
+    followups: [],
+  };
 }
 function createEmptyCategory() {
   return {
@@ -183,6 +217,9 @@ export default function BnsChildMonthlyReport() {
   const [reportMonth, setReportMonth] = useState(getCurrentMonth());
   const [reportYear, setReportYear] = useState(getCurrentYear());
   const [reportId, setReportId] = useState(null);
+  const [loadedReportKey, setLoadedReportKey] = useState(null);
+  const reportKey = `${user?.id}:${selectedBarangayId}:${reportYear}:${reportMonth}`;
+  const reportLocked = status === "submitted" || status === "approved";
   const [status, setStatus] = useState("draft");
   const [reviewNotes, setReviewNotes] = useState("");
   const [reportData, setReportData] = useState(createEmptyReportData());
@@ -379,6 +416,7 @@ export default function BnsChildMonthlyReport() {
           id,
           household_code,
           household_head,
+          is_archived, archived_at,
           local_area_id
         `,
         )
@@ -407,10 +445,12 @@ export default function BnsChildMonthlyReport() {
           last_name,
           sex,
           birth_date,
+          is_archived, archived_at,
           households (
             id,
             household_code,
             household_head,
+            is_archived, archived_at,
             local_area_id,
             local_areas (
               id,
@@ -438,7 +478,16 @@ export default function BnsChildMonthlyReport() {
           reportYear,
           reportMonth,
         );
-        return ageMonths !== null && ageMonths >= 0 && ageMonths <= 59;
+        return (
+          ageMonths !== null &&
+          ageMonths >= 0 &&
+          (ageMonths <= 59 ||
+            getAgeInMonthsAtReportEnd(
+              resident.birth_date,
+              reportYear,
+              reportMonth - 1,
+            ) <= 59)
+        );
       });
       setChildren(reportChildren);
     } catch (error) {
@@ -491,9 +540,7 @@ export default function BnsChildMonthlyReport() {
     try {
       setLoadingMonitoring(true);
       const startDate = `${reportYear}-${String(reportMonth).padStart(2, "0")}-01`;
-      const endDate = new Date(reportYear, reportMonth, 0)
-        .toISOString()
-        .slice(0, 10);
+      const endDate = monthEnd(reportYear, reportMonth);
       const residentIds = children.map((child) => child.id).filter(Boolean);
       if (residentIds.length === 0) {
         setMonitoringData(emptyData);
@@ -591,6 +638,9 @@ export default function BnsChildMonthlyReport() {
         );
         return {
           ...record,
+          is_archived:
+            child?.is_archived === true ||
+            child?.households?.is_archived === true,
           child_name: child
             ? [child.first_name, child.middle_name, child.last_name]
                 .filter(Boolean)
@@ -644,6 +694,9 @@ export default function BnsChildMonthlyReport() {
   const calculatedData = useMemo(() => {
     const data = createEmptyReportData();
     children.forEach((child) => {
+      const end = monthEnd(reportYear, reportMonth);
+      if (!presentAtEnd(child, end) || !presentAtEnd(child.households, end))
+        return;
       const ageMonths = getAgeInMonthsAtReportEnd(
         child.birth_date,
         reportYear,
@@ -731,6 +784,7 @@ export default function BnsChildMonthlyReport() {
       if (error) {
         throw error;
       }
+      setLoadedReportKey(reportKey);
       if (data) {
         /* -----------------------------------------------
            EXISTING REPORT
@@ -777,8 +831,12 @@ export default function BnsChildMonthlyReport() {
         /*
             Automatic values
           */
-        male: calculatedData[category]?.male || 0,
-        female: calculatedData[category]?.female || 0,
+        male: Number(
+          (reportLocked ? reportData : calculatedData)[category]?.male || 0,
+        ),
+        female: Number(
+          (reportLocked ? reportData : calculatedData)[category]?.female || 0,
+        ),
         /*
             Manual values
           */
@@ -789,7 +847,15 @@ export default function BnsChildMonthlyReport() {
       };
     });
     return result;
-  }, [calculatedData, reportData]);
+  }, [calculatedData, reportData, reportLocked]);
+  const effectiveMonitoring = reportLocked
+    ? { ...createEmptyMonitoring(), ...(reportData.child_monitoring || {}) }
+    : monitoringData;
+  const ready =
+    loadedReportKey === reportKey &&
+    !loading &&
+    !loadingMonitoring &&
+    !errorMessage;
   /* =======================================================
      UPDATE MANUAL FIELD
   ======================================================= */
@@ -835,6 +901,10 @@ export default function BnsChildMonthlyReport() {
       );
       return;
     }
+    if (!ready) {
+      alert("Wait for the report to load successfully before saving.");
+      return;
+    }
     const previousStatus = status;
     const previousReportId = reportId;
     try {
@@ -856,7 +926,10 @@ export default function BnsChildMonthlyReport() {
           : Number(selectedBarangayId),
         report_month: Number(reportMonth),
         report_year: Number(reportYear),
-        status: nextStatus,
+        status:
+          nextStatus === "draft" && previousStatus === "returned"
+            ? "returned"
+            : nextStatus,
         report_data: snapshot,
         submitted_at:
           nextStatus === "submitted" ? new Date().toISOString() : null,
@@ -871,6 +944,8 @@ export default function BnsChildMonthlyReport() {
           .from("bns_child_monthly_reports")
           .update(payload)
           .eq("id", reportId)
+          .eq("bns_id", user.id)
+          .eq("status", previousStatus)
           .select()
           .single();
       } else {
@@ -919,7 +994,10 @@ export default function BnsChildMonthlyReport() {
         "failed",
         {
           previous_status: previousStatus,
-          requested_status: nextStatus,
+          requested_status:
+            nextStatus === "draft" && previousStatus === "returned"
+              ? "returned"
+              : nextStatus,
           error_code: error?.code || null,
         },
       );
@@ -929,7 +1007,7 @@ export default function BnsChildMonthlyReport() {
     }
   }
   async function handleDownloadPdf() {
-    if (downloadingPdf) return;
+    if (downloadingPdf || !ready) return;
     setDownloadingPdf(true);
     try {
       setErrorMessage("");
@@ -956,7 +1034,7 @@ export default function BnsChildMonthlyReport() {
         user,
         reportData,
         displayData,
-        monitoringData,
+        monitoringData: effectiveMonitoring,
         reportMonth,
         reportYear,
         selectedBarangayId: barangayId,
@@ -1051,7 +1129,6 @@ export default function BnsChildMonthlyReport() {
      etc.
      even when October is already approved.
   ======================================================= */
-  const reportLocked = status === "submitted" || status === "approved";
   /* =======================================================
      STATUS BADGE
   ======================================================= */
@@ -1196,6 +1273,7 @@ export default function BnsChildMonthlyReport() {
                 type="button"
                 onClick={handleDownloadPdf}
                 disabled={
+                  !ready ||
                   downloadingPdf ||
                   loading ||
                   loadingMonitoring ||
@@ -1253,7 +1331,15 @@ export default function BnsChildMonthlyReport() {
                   NEVER disable this selector
                   because of report status.
                 */
-                disabled={loading || saving}
+                disabled={
+                  loading ||
+                  loadingMonitoring ||
+                  saving ||
+                  downloadingPdf ||
+                  (!!selectedBarangayId &&
+                    loadedReportKey !== reportKey &&
+                    !errorMessage)
+                }
                 onChange={(e) => {
                   setMessage("");
                   setErrorMessage("");
@@ -1292,7 +1378,15 @@ export default function BnsChildMonthlyReport() {
                   IMPORTANT:
                   Year remains selectable.
                 */
-                disabled={loading || saving}
+                disabled={
+                  loading ||
+                  loadingMonitoring ||
+                  saving ||
+                  downloadingPdf ||
+                  (!!selectedBarangayId &&
+                    loadedReportKey !== reportKey &&
+                    !errorMessage)
+                }
                 onChange={(e) => {
                   setMessage("");
                   setErrorMessage("");
@@ -1323,7 +1417,15 @@ export default function BnsChildMonthlyReport() {
                   IMPORTANT:
                   Barangay remains selectable.
                 */
-                disabled={loading || saving}
+                disabled={
+                  loading ||
+                  loadingMonitoring ||
+                  saving ||
+                  downloadingPdf ||
+                  (!!selectedBarangayId &&
+                    loadedReportKey !== reportKey &&
+                    !errorMessage)
+                }
                 onChange={(e) => {
                   setMessage("");
                   setErrorMessage("");
@@ -1447,7 +1549,13 @@ export default function BnsChildMonthlyReport() {
                 </p>
               </div>
               <div className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700">
-                {children.length} children identified below 5 years old
+                {displayData.age_0_12.male +
+                  displayData.age_0_12.female +
+                  displayData.age_13_23.male +
+                  displayData.age_13_23.female +
+                  displayData.age_24_59.male +
+                  displayData.age_24_59.female}{" "}
+                children in month-end population
               </div>
             </div>
           </div>
@@ -1521,28 +1629,35 @@ export default function BnsChildMonthlyReport() {
                 Child Monitoring Activities
               </h2>
               <p className="mt-1 text-sm text-gray-500">
-                Records entered in Child Monitoring for {monthName} {reportYear}
-                , limited to children in your assigned areas.
+                {reportLocked
+                  ? "Saved report snapshot."
+                  : "Valid services in the reporting month, including historical services for archived children in assigned areas."}
               </p>
             </div>
             <span className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700">
               {monitoringReportSections.reduce(
                 (total, section) =>
-                  total + (monitoringData[section.key] || []).length,
+                  total + (effectiveMonitoring[section.key] || []).length,
                 0,
               )}{" "}
               records
             </span>
           </div>
 
-          {loadingMonitoring ? (
+          {reportLocked && !reportData.child_monitoring && (
+            <p className="text-sm text-amber-700">
+              No monitoring snapshot was saved for this report. Live records
+              will not replace it.
+            </p>
+          )}
+          {loadingMonitoring && !reportLocked ? (
             <div className="py-8 text-center text-sm text-gray-500">
               Loading child monitoring records...
             </div>
           ) : (
             <div className="space-y-5">
               {monitoringReportSections.map((section) => {
-                const rows = monitoringData[section.key] || [];
+                const rows = effectiveMonitoring[section.key] || [];
                 return (
                   <div
                     key={section.key}
@@ -1607,6 +1722,12 @@ export default function BnsChildMonthlyReport() {
                                       className="max-w-xs whitespace-pre-wrap px-4 py-3 text-gray-700"
                                     >
                                       {String(value)}
+                                      {field === "child_name" &&
+                                        record.is_archived === true && (
+                                          <span className="ml-2 text-xs text-gray-500">
+                                            (Archived at generation)
+                                          </span>
+                                        )}
                                     </td>
                                   );
                                 })}
@@ -1632,9 +1753,11 @@ export default function BnsChildMonthlyReport() {
             <div className="text-sm text-blue-800">
               <p className="font-semibold">Automatic population</p>
               <p className="mt-1">
-                Male and female population counts are generated from the
-                registered residents assigned to this BNS. Trans-out and
-                deceased values are entered manually based on the BNS records.
+                Population counts use month-end age and available archive dates.
+                Submitted and approved reports retain saved counts and services.
+                Archive status does not automatically establish death or
+                transfer. Trans-out and deceased values are entered manually
+                based on the BNS records.
               </p>
             </div>
           </div>
@@ -1678,7 +1801,7 @@ export default function BnsChildMonthlyReport() {
             <button
               type="button"
               onClick={handleSaveDraft}
-              disabled={saving || status === "submitted"}
+              disabled={!ready || saving || status === "submitted"}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-5 py-3 text-sm font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save size={18} />
@@ -1689,7 +1812,7 @@ export default function BnsChildMonthlyReport() {
               <button
                 type="button"
                 onClick={handleResubmit}
-                disabled={saving}
+                disabled={!ready || saving}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Send size={18} />
@@ -1699,7 +1822,7 @@ export default function BnsChildMonthlyReport() {
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={saving || status === "submitted"}
+                disabled={!ready || saving || status === "submitted"}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Send size={18} />

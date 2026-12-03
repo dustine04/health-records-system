@@ -1,10 +1,12 @@
+import Dexie from "dexie";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Baby,
   Plus,
   Search,
   Edit,
-  Trash2,
+  Archive,
+  ArchiveRestore,
   X,
   Save,
   Eye,
@@ -26,7 +28,8 @@ import {
   getPregnancyCache,
   refreshPregnancyCache,
   queuePregnancySave,
-  queuePregnancyDelete,
+  queuePregnancyArchive,
+  queuePregnancyRestore,
   syncPregnancyQueue,
 } from "../../lib/bhwPregnancyOffline";
 
@@ -36,6 +39,52 @@ import {
   saveBhwPregnancyDraft,
   deleteBhwPregnancyDraft,
 } from "../../lib/bhwPregnancyDrafts";
+
+// Separate durable outbox for the atomic household + pregnancy RPC.
+const combinedDB = new Dexie("mchms-bhw-pregnancy-combined-v1");
+combinedDB.version(1).stores({ queue: "uuid,userId,createdAt" });
+const combinedRows = (id) =>
+  combinedDB.queue.where("userId").equals(String(id)).sortBy("createdAt");
+async function syncCombined(userId) {
+  if (!(await combinedRows(userId)).length) return;
+  const token = sessionStorage.getItem("mchms_session_token");
+  if (!token) throw new Error("Please sign in again before synchronizing.");
+  for (const row of await combinedRows(userId)) {
+    if (!navigator.onLine) return;
+    // Claim atomically across tabs. Never blindly replay an uncertain RPC.
+    const claimed = await combinedDB.transaction(
+      "rw",
+      combinedDB.queue,
+      async () => {
+        const current = await combinedDB.queue.get(row.uuid);
+        if (!current) return false;
+        if (current.state !== "queued")
+          throw new Error(
+            "A combined registration needs reconciliation. Check the server household code before retrying.",
+          );
+        await combinedDB.queue.update(row.uuid, { state: "sending" });
+        return true;
+      },
+    );
+    if (!claimed) continue;
+    try {
+      const { error } = await supabase.rpc("register_bhw_household_pregnancy", {
+        p_token: token,
+        ...row.args,
+      });
+      if (error) throw error;
+      await combinedDB.queue.delete(row.uuid);
+    } catch (error) {
+      await combinedDB.queue.update(row.uuid, { state: "review" });
+      throw new Error(
+        "Combined registration retained locally; verify server household code " +
+          row.args.p_household.household_code +
+          " before retrying. " +
+          (error.message || "Sync failed"),
+      );
+    }
+  }
+}
 
 // =========================================================
 // HELPERS
@@ -96,6 +145,17 @@ const numberFields = [
 ];
 
 const ongoingStatuses = ["active", "for_review", "high_risk", "referred"];
+const completedStatuses = ["delivered", "miscarriage", "stillbirth"];
+const recordTab = (r) =>
+  r.is_archived
+    ? "archived"
+    : completedStatuses.includes(r.status)
+      ? "completed"
+      : "ongoing";
+const canArchive = (r) =>
+  completedStatuses.includes(r.status) &&
+  Boolean(r.archive_cleared_at && r.archive_cleared_by) &&
+  !r._pending;
 
 const getFullName = (person) => {
   if (!person) return "Unknown";
@@ -168,6 +228,16 @@ const inputClass =
 
 const labelClass = "mb-1.5 block text-sm font-medium text-gray-700";
 
+const isContactField = (name) =>
+  name === "household_contact" || name === "contact_number";
+const cleanContact = (value) =>
+  String(value ?? "")
+    .replace(/[^0-9]/g, "")
+    .slice(0, 11);
+const validContact = (value) => /^09[0-9]{9}$/.test(String(value ?? ""));
+const contactMessage =
+  'Contact number must begin with "09" and contain exactly 11 digits.';
+
 function FormField({
   label,
   name,
@@ -180,22 +250,44 @@ function FormField({
   min,
   step,
 }) {
+  const contact = isContactField(name);
+  const phone = String(value ?? "");
+  const invalid = contact && phone !== "" && !validContact(phone);
   return (
     <div>
       <label className={labelClass}>{label}</label>
 
       <input
-        type={type}
+        type={contact ? "tel" : type}
+        inputMode={contact ? "numeric" : undefined}
+        maxLength={contact ? 11 : undefined}
+        aria-invalid={invalid || undefined}
+        aria-describedby={contact ? `${name}-hint` : undefined}
         name={name}
         value={value ?? ""}
         onChange={onChange}
         required={required}
         disabled={disabled}
-        placeholder={placeholder}
+        placeholder={contact ? "09XXXXXXXXX" : placeholder}
         min={min}
         step={step}
-        className={`${inputClass} disabled:bg-gray-100`}
+        className={`${inputClass} disabled:bg-gray-100 ${invalid ? "border-red-500" : ""}`}
       />
+      {contact && (
+        <div
+          id={`${name}-hint`}
+          className="mt-1 flex items-start justify-between gap-2 text-xs"
+        >
+          <span className={invalid ? "text-red-600" : "text-gray-500"}>
+            {contactMessage}
+          </span>
+          <span
+            className={validContact(phone) ? "text-green-600" : "text-gray-500"}
+          >
+            {phone.length}/11
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -367,7 +459,10 @@ function pendingPregnancyLabel(entry) {
   const type = String(
     entry.type ?? entry.action ?? entry.operation ?? entry.kind ?? "",
   ).toLowerCase();
-  if (/delete|remove/.test(type)) return "Delete pregnancy registration";
+  if (/delete|remove/.test(type)) return "Legacy deletion — archive on sync";
+  if (entry.data?.is_archived === true) return "Archive pregnancy registration";
+  if (entry.data?.is_archived === false)
+    return "Restore pregnancy registration";
   if (/create|insert|add/.test(type)) return "Add pregnancy registration";
   if (/update|edit/.test(type)) return "Update pregnancy registration";
   return "Pregnancy registration change";
@@ -401,6 +496,11 @@ export default function BhwPregnantWomen() {
   const [syncing, setSyncing] = useState(false);
   const [offlineError, setOfflineError] = useState("");
   const [search, setSearch] = useState("");
+  const [archiveTab, setArchiveTab] = useState("ongoing");
+  const [archiveTarget, setArchiveTarget] = useState(null);
+  const [archiveReason, setArchiveReason] = useState("");
+  const archiveLock = useRef(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
 
   const [showModal, setShowModal] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
@@ -438,12 +538,18 @@ export default function BhwPregnantWomen() {
   // CACHE
   // =========================================================
 
-  const applyCache = useCallback((cache) => {
-    setLocalAreas(cache?.areas || []);
-    setEligibleResidents(cache?.residents || []);
-    setPregnantWomen(cache?.records || []);
-    setPending(cache?.pending || 0);
-  }, []);
+  const applyCache = useCallback(
+    async (cache) => {
+      setLocalAreas(cache?.areas || []);
+      setEligibleResidents(cache?.residents || []);
+      setPregnantWomen(cache?.records || []);
+      setPending(
+        (cache?.pending || 0) +
+          (user?.id ? (await combinedRows(user.id)).length : 0),
+      );
+    },
+    [user?.id],
+  );
 
   const loadData = useCallback(async () => {
     if (!user?.id) {
@@ -454,12 +560,12 @@ export default function BhwPregnantWomen() {
     setLoading(true);
 
     try {
-      applyCache(await getPregnancyCache(user.id));
+      await applyCache(await getPregnancyCache(user.id));
 
       if (navigator.onLine) {
         try {
           const updated = await refreshPregnancyCache(user.id);
-          applyCache(updated);
+          await applyCache(updated);
           setOfflineError("");
         } catch (error) {
           setOfflineError(`Using locally cached data: ${error.message}`);
@@ -481,10 +587,11 @@ export default function BhwPregnantWomen() {
 
     try {
       await syncPregnancyQueue(user.id);
+      await syncCombined(user.id);
       await flushPregnancyAuditQueue(user.id);
 
       const updated = await refreshPregnancyCache(user.id);
-      applyCache(updated);
+      await applyCache(updated);
     } catch (error) {
       recordAudit("bhw_pregnancy_sync_failed", "failed", null, {
         error_code: error?.code || "sync_error",
@@ -494,7 +601,7 @@ export default function BhwPregnantWomen() {
       setOfflineError(`Synchronization stopped: ${error.message}`);
 
       try {
-        applyCache(await getPregnancyCache(user.id));
+        await applyCache(await getPregnancyCache(user.id));
       } catch (cacheError) {
         console.error(cacheError);
       }
@@ -847,7 +954,7 @@ export default function BhwPregnantWomen() {
     setForm((previous) => {
       const updated = {
         ...previous,
-        [name]: value,
+        [name]: isContactField(name) ? cleanContact(value) : value,
       };
 
       if (name === "lmp") {
@@ -869,12 +976,17 @@ export default function BhwPregnantWomen() {
 
     if (!user?.id || saving || savingRef.current) return;
     const combined = !editingRecord && form.registration_mode === "new";
-    if (combined && !navigator.onLine) {
-      alert("Connect to the internet to register a new household.");
-      return;
-    }
     if (combined) {
       const errors = [];
+      for (const [field, label] of [
+        ["household_contact", "Household Contact"],
+        ["contact_number", "Woman's Contact Number"],
+      ]) {
+        const phone = String(form[field] ?? "");
+        if (phone !== "" && !validContact(phone)) {
+          errors.push(`${label}: ${contactMessage}`);
+        }
+      }
       const selectedAreaId = String(form.local_area_id ?? "").trim();
       const validArea = localAreas.some(
         (area) => String(area.id).trim() === selectedAreaId,
@@ -1001,33 +1113,46 @@ export default function BhwPregnantWomen() {
       // Queueing is the submission point.
       // The queue itself persists the submitted record locally.
       if (combined) {
-        const token = sessionStorage.getItem("mchms_session_token");
-        if (!token) throw new Error("Please sign in again.");
-        const { data, error } = await supabase.rpc(
-          "register_bhw_household_pregnancy",
-          {
-            p_token: token,
-            p_household: {
-              household_code: form.household_code.trim(),
-              household_head: form.household_head.trim(),
-              local_area_id: Number(form.local_area_id),
-              address: form.address.trim() || null,
-              contact_number: form.household_contact.trim() || null,
-            },
-            p_resident: {
-              first_name: form.first_name.trim(),
-              middle_name: form.middle_name.trim() || null,
-              last_name: form.last_name.trim(),
-              birth_date: form.birth_date,
-              contact_number: form.contact_number.trim() || null,
-            },
-            p_pregnancy: payload,
+        const args = {
+          p_household: {
+            household_code: form.household_code.trim(),
+            household_head: form.household_head.trim(),
+            local_area_id: Number(form.local_area_id),
+            address: form.address.trim() || null,
+            contact_number: form.household_contact.trim() || null,
           },
-        );
-        if (error) throw error;
-        recordAudit("bhw_household_pregnancy_created", "success", data, {
-          operation: "combined_create",
+          p_resident: {
+            first_name: form.first_name.trim(),
+            middle_name: form.middle_name.trim() || null,
+            last_name: form.last_name.trim(),
+            birth_date: form.birth_date,
+            contact_number: form.contact_number.trim() || null,
+          },
+          p_pregnancy: payload,
+        };
+        await combinedDB.transaction("rw", combinedDB.queue, async () => {
+          const rows = await combinedRows(user.id);
+          if (
+            rows.some(
+              (row) =>
+                row.args.p_household.household_code ===
+                args.p_household.household_code,
+            )
+          ) {
+            throw new Error(
+              "This household code is already pending synchronization.",
+            );
+          }
+          await combinedDB.queue.add({
+            uuid: crypto.randomUUID(),
+            userId: String(user.id),
+            createdAt: Date.now(),
+            type: "combined-create",
+            state: "queued",
+            args,
+          });
         });
+        recordAudit("bhw_household_pregnancy_create_queued", "success");
       } else {
         await queuePregnancySave(user.id, editingRecord, payload);
         recordAudit(
@@ -1066,12 +1191,7 @@ export default function BhwPregnantWomen() {
       setShowModal(false);
       setEditingRecord(null);
 
-      if (combined) {
-        alert("Household, woman and pregnancy registered successfully.");
-        await loadData();
-        return;
-      }
-      applyCache(await getPregnancyCache(user.id));
+      await applyCache(await getPregnancyCache(user.id));
 
       alert(
         "Pregnancy registration saved locally. Pending changes will synchronize when online.",
@@ -1105,41 +1225,33 @@ export default function BhwPregnantWomen() {
   // DELETE RECORD
   // =========================================================
 
-  const handleDelete = async (record) => {
-    const name = getFullName(record.resident);
-
-    if (
-      !window.confirm(
-        `Are you sure you want to delete the pregnancy record of ${name}?`,
-      )
-    ) {
+  const handleArchive = async (record, restore = false) => {
+    if (!user?.id || user.role !== "bhw" || archiveLock.current || syncing)
       return;
-    }
-
+    if (!navigator.onLine)
+      return alert("Connect to the internet before archiving or restoring.");
+    if (!restore && !canArchive(record))
+      return alert("Completed pregnancy and Midwife clearance are required.");
+    if (restore && !window.confirm("Restore this pregnancy record?")) return;
+    if (!restore && !archiveReason.trim()) return;
+    archiveLock.current = true;
+    setArchiveBusy(true);
     try {
-      await queuePregnancyDelete(user.id, record);
+      if (restore) await queuePregnancyRestore(user.id, record);
+      else await queuePregnancyArchive(user.id, record, archiveReason);
       recordAudit(
-        "bhw_pregnancy_registration_delete_queued",
+        restore ? "bhw_pregnancy_restore" : "bhw_pregnancy_archive",
         "success",
         record.id,
       );
-
-      applyCache(await getPregnancyCache(user.id));
-
-      if (navigator.onLine) {
-        await syncNow();
-      }
+      setArchiveTarget(null);
+      setArchiveReason("");
+      await applyCache(await refreshPregnancyCache(user.id));
     } catch (error) {
-      recordAudit(
-        "bhw_pregnancy_registration_delete_queue_failed",
-        "failed",
-        record.id,
-        {
-          error_code: error?.code || "queue_error",
-        },
-      );
-      console.error(error);
-      alert(error.message || "Failed to queue deletion.");
+      alert(error.message || "Unable to process archive change.");
+    } finally {
+      archiveLock.current = false;
+      setArchiveBusy(false);
     }
   };
 
@@ -1150,9 +1262,12 @@ export default function BhwPregnantWomen() {
   const filteredRecords = useMemo(() => {
     const keyword = search.trim().toLowerCase();
 
-    if (!keyword) return pregnantWomen;
+    const scoped = pregnantWomen.filter(
+      (record) => recordTab(record) === archiveTab,
+    );
+    if (!keyword) return scoped;
 
-    return pregnantWomen.filter((record) => {
+    return scoped.filter((record) => {
       const resident = record.resident;
 
       return [
@@ -1166,7 +1281,7 @@ export default function BhwPregnantWomen() {
           .includes(keyword),
       );
     });
-  }, [pregnantWomen, search]);
+  }, [pregnantWomen, search, archiveTab]);
 
   if (!user) {
     return (
@@ -1190,7 +1305,7 @@ export default function BhwPregnantWomen() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-2xl font-bold text-gray-800 sm:text-3xl">
-              Pregnant Women
+              Pregnancy Registration and Records
             </h2>
 
             <p className="mt-1 text-gray-500">
@@ -1309,9 +1424,61 @@ export default function BhwPregnantWomen() {
                           {pendingPregnancyLabel(entry)}
                         </p>
                         <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-800">
-                          Awaiting sync
+                          {entry.state === "review" || entry.state === "sending"
+                            ? "Needs verification"
+                            : "Awaiting sync"}
                         </span>
                       </div>
+                      {entry._database === combinedDB.name &&
+                        entry.state !== "queued" && (
+                          <div className="mt-2 space-y-2 text-sm">
+                            <p>
+                              Verify household code{" "}
+                              {entry.args?.p_household?.household_code} on the
+                              server before choosing an action. Do not retry
+                              while another device is syncing.
+                            </p>
+                            <button
+                              type="button"
+                              className="mr-3 underline"
+                              disabled={!online || syncing}
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    "Have you verified that the household and pregnancy were NOT created on the server and no sync is running?",
+                                  )
+                                )
+                                  return;
+                                await combinedDB.queue.update(entry.uuid, {
+                                  state: "queued",
+                                });
+                                await loadPendingChanges();
+                              }}
+                            >
+                              Mark ready to retry
+                            </button>
+                            <button
+                              type="button"
+                              className="underline"
+                              disabled={!online || syncing}
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    "Have you verified that ALL three records already exist correctly on the server? This removes the local pending copy.",
+                                  )
+                                )
+                                  return;
+                                await combinedDB.queue.delete(entry.uuid);
+                                await applyCache(
+                                  await getPregnancyCache(user.id),
+                                );
+                                await loadPendingChanges();
+                              }}
+                            >
+                              Mark verified on server
+                            </button>
+                          </div>
+                        )}
                       <p className="mt-1 text-xs text-gray-500">
                         Queued:{" "}
                         {entry.createdAt || entry.created_at
@@ -1375,6 +1542,69 @@ export default function BhwPregnantWomen() {
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-2">
+          {["ongoing", "completed", "archived"].map((value) => (
+            <button
+              key={String(value)}
+              type="button"
+              onClick={() => setArchiveTab(value)}
+              className={`rounded-lg border px-4 py-2 ${archiveTab === value ? "bg-teal-600 text-white" : "bg-white"}`}
+            >
+              {
+                {
+                  ongoing: "Ongoing / Other",
+                  completed: "Completed",
+                  archived: "Archived",
+                }[value]
+              }{" "}
+              ({pregnantWomen.filter((r) => recordTab(r) === value).length})
+            </button>
+          ))}
+        </div>
+        {archiveTarget && (
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Archive pregnancy"
+              className="w-full max-w-md space-y-4 rounded-xl bg-white p-6"
+            >
+              <h3 className="text-lg font-semibold">
+                Archive pregnancy record
+              </h3>
+              <p>All related medical records will be preserved.</p>
+              <label className="block">
+                Reason for archiving
+                <textarea
+                  className={inputClass}
+                  value={archiveReason}
+                  onChange={(e) => setArchiveReason(e.target.value)}
+                  rows={3}
+                  disabled={archiveBusy}
+                />
+              </label>
+              <div className="flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={archiveBusy}
+                  onClick={() => setArchiveTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    archiveBusy || syncing || !online || !archiveReason.trim()
+                  }
+                  onClick={() => handleArchive(archiveTarget)}
+                  className="rounded-lg bg-teal-600 px-4 py-2 text-white disabled:opacity-50"
+                >
+                  Confirm Archive
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {/* SEARCH */}
 
         <div className="relative">
@@ -1426,6 +1656,7 @@ export default function BhwPregnantWomen() {
                       "Purok / Sitio",
                       "EDC",
                       "Record No.",
+                      "Status",
                       "Actions",
                     ].map((heading) => (
                       <th
@@ -1480,8 +1711,28 @@ export default function BhwPregnantWomen() {
 
                         <td className="px-5 py-4 text-gray-600">
                           {record.family_record_no || "—"}
+                          {record.is_archived && (
+                            <p className="text-xs text-gray-500">
+                              {record.archive_reason || "Archived"}
+                            </p>
+                          )}
                         </td>
 
+                        <td className="px-5 py-4 text-gray-700">
+                          <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-medium">
+                            {String(record.status || "unknown").replaceAll(
+                              "_",
+                              " ",
+                            )}
+                          </span>
+                          {!record.is_archived &&
+                            completedStatuses.includes(record.status) &&
+                            !canArchive(record) && (
+                              <p className="mt-1 text-xs text-amber-700">
+                                Awaiting clearance or sync
+                              </p>
+                            )}
+                        </td>
                         <td className="px-5 py-4">
                           <div className="flex gap-2">
                             <button
@@ -1496,22 +1747,44 @@ export default function BhwPregnantWomen() {
                               <Eye size={18} />
                             </button>
 
+                            {!record.is_archived && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(record)}
+                                title="Edit"
+                                className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
+                              >
+                                <Edit size={18} />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => openEditModal(record)}
-                              title="Edit"
-                              className="rounded-lg p-2 text-blue-600 hover:bg-blue-50"
+                              disabled={
+                                archiveBusy ||
+                                syncing ||
+                                !online ||
+                                (!record.is_archived && !canArchive(record))
+                              }
+                              onClick={() =>
+                                record.is_archived
+                                  ? handleArchive(record, true)
+                                  : (setArchiveReason(""),
+                                    setArchiveTarget(record))
+                              }
+                              className="rounded-lg p-2 text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+                              title={
+                                record.is_archived
+                                  ? "Restore"
+                                  : canArchive(record)
+                                    ? "Archive"
+                                    : "Requires completed pregnancy and Midwife clearance"
+                              }
                             >
-                              <Edit size={18} />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(record)}
-                              title="Delete"
-                              className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 size={18} />
+                              {record.is_archived ? (
+                                <ArchiveRestore size={18} />
+                              ) : (
+                                <Archive size={18} />
+                              )}
                             </button>
                           </div>
                         </td>
@@ -1944,13 +2217,7 @@ export default function BhwPregnantWomen() {
                   <div className="flex flex-wrap justify-end gap-3 border-t pt-4">
                     <button
                       type="submit"
-                      disabled={
-                        saving ||
-                        !draftReady ||
-                        (!editingRecord &&
-                          form.registration_mode === "new" &&
-                          !online)
-                      }
+                      disabled={saving || !draftReady}
                       className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
                     >
                       <Save size={17} />
@@ -1960,7 +2227,9 @@ export default function BhwPregnantWomen() {
                         : editingRecord
                           ? "Update Registration"
                           : form.registration_mode === "new"
-                            ? "Register Household and Pregnancy"
+                            ? online
+                              ? "Register Household and Pregnancy"
+                              : "Save Household and Pregnancy Offline"
                             : "Register Pregnancy"}
                     </button>
                   </div>

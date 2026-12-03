@@ -190,6 +190,10 @@ export async function downloadMidwifeNurseFhsisPdf({
   bhwTotals,
   bnsCount = 0,
   bhwCount = 0,
+  reportLabel = "Consolidation",
+  retiredBnsCount = null,
+  retiredBhwCount = null,
+  coverageWarningCount = 0,
 }) {
   const iconData = await getHeaderImage();
 
@@ -340,6 +344,13 @@ export async function downloadMidwifeNurseFhsisPdf({
   ======================================================= */
 
   heading("REPORT INFORMATION");
+  table(["Report version"], [[reportLabel]]);
+  if (retiredBnsCount != null && retiredBhwCount != null) {
+    table(["BNS sources from retired workers", "BHW sources from retired workers"], [[retiredBnsCount, retiredBhwCount]]);
+  }
+  if (coverageWarningCount > 0) {
+    table(["Coverage warning"], [[`${coverageWarningCount} source reports require verification. Preview only; not eligible for submission.`]]);
+  }
 
   table(
     [
@@ -515,6 +526,7 @@ export async function downloadMidwifeNurseFhsisPdf({
 
   const notes = [
     "Totals reflect only the approved BNS and reviewed BHW reports selected by the application.",
+    "Valid historical services remain reportable after patient archive or worker retirement.",
     "Counts of individual record entries are not necessarily counts of unique people.",
     "This is a system-generated district consolidation, not a complete official FHSIS A1 form.",
   ];
@@ -578,6 +590,6 @@ export async function downloadMidwifeNurseFhsisPdf({
   ======================================================= */
 
   pdf.save(
-    `FHSIS_A1_${safe(districtName)}_${monthName}_${year}.pdf`
+    `FHSIS_A1_${safe(districtName)}_${monthName}_${year}_${safe(reportLabel)}.pdf`
   );
 }

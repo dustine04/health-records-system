@@ -150,6 +150,10 @@ function normalizePregnancyData(data) {
 // GET CACHED PREGNANCY RECORDS
 // =========================================================
 
+function legacyArchive(op) {
+  return { is_archived: true, archived_at: new Date(op.createdAt).toISOString(), archived_by: op.userId, archive_reason: "Previously queued deletion converted to archive" };
+}
+
 export async function getPregnancyCache(userId) {
   const snapshot = await pregnancyDB.snapshots.get(uid(userId));
 
@@ -168,7 +172,7 @@ export async function getPregnancyCache(userId) {
 
     if (op.type === "delete") {
       if (index >= 0) {
-        records.splice(index, 1);
+        records[index] = { ...records[index], _pending: true };
       }
 
       continue;
@@ -182,7 +186,7 @@ export async function getPregnancyCache(userId) {
 
     const record = {
       ...(index >= 0 ? records[index] : {}),
-      ...op.data,
+      ...Object.fromEntries(Object.entries(op.data).filter(([k]) => !["is_archived", "archived_at", "archived_by", "archive_reason"].includes(k))),
 
       id: op.entityId,
 
@@ -202,7 +206,7 @@ export async function getPregnancyCache(userId) {
 
   return {
     areas: snapshot?.areas || [],
-    residents,
+    residents: residents.filter(r => !r.is_archived && !r.households?.is_archived),
     records,
     pending: await pendingPregnancyCount(userId),
     cachedAt: snapshot?.cachedAt || null,
@@ -250,7 +254,7 @@ export async function refreshPregnancyCache(userId) {
     const { data: hs, error: he } = await supabase
       .from("households")
       .select(
-        "id,household_code,household_head,address,local_area_id,local_areas(id,name,type,barangays(id,name))",
+        "id,is_archived,household_code,household_head,address,local_area_id,local_areas(id,name,type,barangays(id,name))",
       )
       .in(
         "local_area_id",
@@ -268,7 +272,7 @@ export async function refreshPregnancyCache(userId) {
       const { data: rs, error: re } = await supabase
         .from("residents")
         .select(
-          "id,household_id,first_name,middle_name,last_name,sex,birth_date,civil_status,contact_number",
+          "id,is_archived,household_id,first_name,middle_name,last_name,sex,birth_date,civil_status,contact_number",
         )
         .in(
           "household_id",
@@ -441,66 +445,28 @@ export async function queuePregnancySave(
 // QUEUE PREGNANCY DELETION
 // =========================================================
 
+// Archive and restore are online-only; no new archive outbox entries.
+async function changeArchive(userId, record, archive, reason) {
+  if (!navigator.onLine) throw new Error("Internet required.");
+  if (!record?.id || local(record.id)) throw new Error("Sync registration first.");
+  if (syncLocks.has(uid(userId))) throw new Error("Synchronization in progress.");
+  if ((await pendingRows(userId)).some(op => uid(op.entityId) === uid(record.id))) throw new Error("Resolve pending changes first.");
+  const token = sessionStorage.getItem("mchms_session_token");
+  if (!token) throw new Error("Sign in again.");
+  const { error } = await supabase.rpc("bhw_set_pregnancy_archive", {p_token: token, p_id: record.id, p_archive: archive, p_reason: reason || null});
+  if (error) throw error;
+}
+export async function queuePregnancyArchive(userId, record, reason) {
+  if (!String(reason || "").trim()) throw new Error("Archive reason required.");
+  return changeArchive(userId, record, true, reason.trim());
+}
+export async function queuePregnancyRestore(userId, record) {
+  return changeArchive(userId, record, false, null);
+}
+
+// Compatibility for older callers: never permanently delete.
 export async function queuePregnancyDelete(userId, record) {
-  if (!record?.id) {
-    throw new Error("Pregnancy record is required.");
-  }
-
-  const owner = uid(userId);
-
-  if (syncLocks.has(owner)) {
-    throw new Error(
-      "Synchronization is in progress. Please try again shortly.",
-    );
-  }
-
-  await pregnancyDB.transaction(
-    "rw",
-    pregnancyDB.queue,
-    async () => {
-      const operations = await pendingRows(userId);
-
-      const existingOperations = operations.filter(
-        (op) => uid(op.entityId) === uid(record.id),
-      );
-
-      // Keep the sync UUID in case a previous upload succeeded
-      // but the browser did not receive its response.
-      const pendingSave = existingOperations
-        .filter((op) => op.type === "save")
-        .at(-1);
-
-      const pendingDelete = existingOperations.find(
-        (op) => op.type === "delete",
-      );
-
-      const syncUuid =
-        pendingSave?.data?.sync_uuid ||
-        pendingDelete?.sync_uuid ||
-        record.sync_uuid ||
-        null;
-
-      if (existingOperations.length) {
-        await pregnancyDB.queue.bulkDelete(
-          existingOperations.map((op) => op.uuid),
-        );
-      }
-
-      await pregnancyDB.queue.put({
-        uuid: crypto.randomUUID(),
-
-        userId: owner,
-
-        type: "delete",
-
-        entityId: record.id,
-
-        sync_uuid: syncUuid,
-
-        createdAt: Date.now(),
-      });
-    },
-  );
+  return queuePregnancyArchive(userId, record, "Archive requested through legacy delete action");
 }
 
 // =========================================================
@@ -524,7 +490,7 @@ async function commitSyncedOperation(
       if (snapshot) {
         let records = [...(snapshot.records || [])];
 
-        if (operation.type === "delete") {
+        if (operation.type === "delete" && !serverRecord) {
           records = records.filter(
             (record) =>
               uid(record.id) !== uid(operation.entityId) &&
@@ -535,7 +501,7 @@ async function commitSyncedOperation(
           );
         }
 
-        if (operation.type === "save" && serverRecord) {
+        if (serverRecord) {
           const resident =
             (snapshot.residents || []).find(
               (r) =>
@@ -612,6 +578,7 @@ export async function syncPregnancyQueue(userId) {
 
       if (op.type === "save") {
         const data = normalizePregnancyData(op.data);
+        if (Object.hasOwn(data, "is_archived")) throw new Error("Legacy archive request requires IT reconciliation. No medical record was removed.");
 
         const residentId = data.resident_id;
 
@@ -691,53 +658,7 @@ export async function syncPregnancyQueue(userId) {
       // ===================================================
 
       if (op.type === "delete") {
-        let serverId =
-          idMap.get(uid(op.entityId)) ?? op.entityId;
-
-        if (local(serverId)) {
-          if (!op.sync_uuid) {
-            throw new Error(
-              "Cannot verify this offline deletion. Missing synchronization UUID.",
-            );
-          }
-
-          const lookup = await supabase
-            .from("pregnant_women")
-            .select("id")
-            .eq("sync_uuid", op.sync_uuid)
-            .maybeSingle();
-
-          if (lookup.error) throw lookup.error;
-
-          if (!lookup.data) {
-            // No matching record is visible on the server.
-            await commitSyncedOperation(userId, op);
-
-            completed++;
-            continue;
-          }
-
-          serverId = lookup.data.id;
-        }
-
-        const result = await supabase
-          .from("pregnant_women")
-          .delete()
-          .eq("id", serverId)
-          .select("id");
-
-        if (result.error) throw result.error;
-
-        if (!result.data?.length) {
-          throw new Error(
-            "Pregnancy deletion could not be confirmed. The change remains pending.",
-          );
-        }
-
-        await commitSyncedOperation(userId, op);
-
-        completed++;
-        continue;
+        throw new Error("Legacy deletion requires IT reconciliation. No record was deleted.");
       }
 
       throw new Error(

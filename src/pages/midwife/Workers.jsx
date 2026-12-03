@@ -40,6 +40,9 @@ function getCurrentUser() {
   }
 }
 
+// Old snapshots without retirement status must be refreshed online.
+const visibleWorker = (worker) => worker?.is_retired === false;
+
 function StatusBadge({ active }) {
   return (
     <span
@@ -201,10 +204,10 @@ function Workers() {
       cached = await getWorkersSnapshot(user);
 
       if (cached) {
-        setWorkers(cached.workers || []);
+        setWorkers((cached.workers || []).filter(visibleWorker));
         setBarangays(cached.barangays || []);
         setNotice(
-          `Showing cached directory from ${new Date(
+          `Showing verified-at-last-refresh cached directory from ${new Date(
             cached.cachedAt,
           ).toLocaleString()}.`,
         );
@@ -247,6 +250,7 @@ function Workers() {
             district_id,
             barangay_id,
             is_active,
+            is_retired,
             created_at,
             barangays (
               id,
@@ -256,12 +260,13 @@ function Workers() {
           `,
           )
           .in("role", ["bns", "bhw"])
+          .eq("is_retired", false)
           .in("barangay_id", barangayIds)
           .order("created_at", { ascending: false });
 
         if (error) throw error;
 
-        workerData = data || [];
+        workerData = (data || []).filter(visibleWorker);
       }
 
       setWorkers(workerData);
@@ -306,6 +311,25 @@ function Workers() {
     setSyncing(true);
 
     try {
+      // Check queued targets before handing them to the existing sync helper.
+      const queued = await pendingWorkerActions(user);
+      const ids = [...new Set(queued.map((item) => item.workerId))];
+      if (ids.length) {
+        const { data, error } = await supabase
+          .from("users")
+          .select("id, is_retired")
+          .in("id", ids);
+        if (error) throw error;
+        const allowed = new Set(
+          (data || []).filter(visibleWorker).map((w) => String(w.id)),
+        );
+        if (ids.some((id) => !allowed.has(String(id)))) {
+          await fetchWorkers();
+          throw new Error(
+            "A queued action targets a retired, removed or unavailable worker. Contact IT to reconcile pending changes",
+          );
+        }
+      }
       const count = await syncWorkerActions(user);
 
       await updatePending();
@@ -340,7 +364,9 @@ function Workers() {
 
     const handleOffline = () => {
       setOnline(false);
-      setNotice("Offline mode. Changes will be queued.");
+      setNotice(
+        "Offline mode. Directory reflects the last verified snapshot; changes will be queued.",
+      );
     };
 
     window.addEventListener("online", handleOnline);
@@ -355,7 +381,8 @@ function Workers() {
   const toggleWorkerStatus = async (worker) => {
     const user = getCurrentUser();
 
-    if (!validUser || updatingWorkerId !== null) return;
+    if (!validUser || updatingWorkerId !== null || !visibleWorker(worker))
+      return;
 
     const allowed = barangays.some(
       (b) => String(b.id) === String(worker.barangay_id),
@@ -416,7 +443,7 @@ function Workers() {
   const openAssignmentModal = async (worker) => {
     const user = getCurrentUser();
 
-    if (!validUser) return;
+    if (!validUser || !visibleWorker(worker)) return;
 
     if (worker.is_active === false) {
       alert("Activate this worker before assigning areas.");
@@ -534,7 +561,15 @@ function Workers() {
 
     const user = getCurrentUser();
 
-    if (!validUser || !selectedWorker) return;
+    if (
+      !validUser ||
+      !selectedWorker ||
+      !visibleWorker(selectedWorker) ||
+      !workers.some(
+        (w) => String(w.id) === String(selectedWorker.id) && visibleWorker(w),
+      )
+    )
+      return;
 
     if (
       !barangays.some(
@@ -597,7 +632,20 @@ function Workers() {
     }
   };
 
+  useEffect(() => {
+    if (
+      selectedWorker &&
+      !workers.some(
+        (w) => String(w.id) === String(selectedWorker.id) && visibleWorker(w),
+      )
+    ) {
+      setAreaModalOpen(false);
+      setSelectedWorker(null);
+    }
+  }, [workers, selectedWorker]);
+
   const filteredWorkers = workers.filter((worker) => {
+    if (!visibleWorker(worker)) return false;
     const name = [worker.first_name, worker.middle_name, worker.last_name]
       .filter(Boolean)
       .join(" ")
@@ -668,6 +716,7 @@ function Workers() {
 
             <p className="mt-1 text-gray-500">
               Manage workers and Purok/Sitio assignments in your district.
+              Retired accounts are excluded.
             </p>
 
             <p className="mt-1 text-sm text-blue-700">

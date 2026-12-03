@@ -26,6 +26,9 @@ import {
 import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
 import {
+  monitorableChild,
+  verifyChildMonitoringScope,
+  verifyChildMonitoringActor,
   readChildMonitoringCache,
   writeChildMonitoringCache,
   readChildMonitoringDraft,
@@ -292,7 +295,6 @@ export default function MidwifeChildMonitoring() {
           : "Synchronization complete.",
       );
       // Refresh current child after synchronization; otherwise cached values may be stale.
-      if (selected?.health_record?.id) await loadRecords(selected);
       await loadChildren();
     } catch (e) {
       setError(
@@ -313,9 +315,10 @@ export default function MidwifeChildMonitoring() {
         supabase
           .from("users")
           .select(
-            "id,first_name,middle_name,last_name,username,email,is_active,district_id",
+            "id,first_name,middle_name,last_name,username,email,is_active,is_retired,district_id",
           )
           .eq("role", "nurse")
+          .eq("is_retired", false)
           .eq("district_id", user.district_id)
           .order("last_name"),
         supabase
@@ -357,6 +360,7 @@ export default function MidwifeChildMonitoring() {
       return;
     }
     try {
+      await verifyChildMonitoringActor(user);
       const { data, error: e } = await supabase
         .from("child_monitoring_access")
         .select("id")
@@ -385,7 +389,8 @@ export default function MidwifeChildMonitoring() {
       !isMidwife ||
       !user?.district_id ||
       !nurse?.id ||
-      nurse.is_active === false
+      nurse.is_active !== true ||
+      nurse.is_retired !== false
     )
       return;
     if (
@@ -397,6 +402,18 @@ export default function MidwifeChildMonitoring() {
     setAccessBusy(nurse.id);
     setAccessError("");
     try {
+      await verifyChildMonitoringActor(user);
+      const { data: current, error: nurseError } = await supabase
+        .from("users")
+        .select("id")
+        .eq("id", nurse.id)
+        .eq("role", "nurse")
+        .eq("district_id", user.district_id)
+        .eq("is_active", true)
+        .eq("is_retired", false)
+        .single();
+      if (nurseError || !current)
+        throw new Error("Nurse account is no longer eligible.");
       const old = nurse.access;
       const values = {
         is_active: enable,
@@ -471,12 +488,13 @@ export default function MidwifeChildMonitoring() {
         "children",
         "district",
       );
-      if (cachedChildren) setChildren(cachedChildren);
+      if (!navigator.onLine && cachedChildren) setChildren(cachedChildren);
       if (!navigator.onLine) {
         if (!cachedChildren)
           setError("No cached child directory. Open this page online first.");
         return;
       }
+      await verifyChildMonitoringActor(user);
       // Scope the query at the barangay/district relationship before loading children.
       const { data: scopedBarangays, error: bErr } = await supabase
         .from("barangays")
@@ -510,7 +528,10 @@ export default function MidwifeChildMonitoring() {
         for (let start = 0; ; start += 1000) {
           const { data, error: e } = await supabase
             .from("households")
-            .select("id,household_code,household_head,local_area_id")
+            .select(
+              "id,household_code,household_head,local_area_id,is_archived",
+            )
+            .eq("is_archived", false)
             .in("local_area_id", group)
             .range(start, start + 999);
           if (e) throw e;
@@ -530,8 +551,9 @@ export default function MidwifeChildMonitoring() {
           const { data, error: e } = await supabase
             .from("residents")
             .select(
-              "id,household_id,first_name,middle_name,last_name,sex,birth_date",
+              "id,household_id,first_name,middle_name,last_name,sex,birth_date,is_archived",
             )
+            .eq("is_archived", false)
             .in("household_id", group)
             .range(start, start + 999);
           if (e) throw e;
@@ -574,6 +596,7 @@ export default function MidwifeChildMonitoring() {
             health_record: healthMap.get(String(r.id)) || null,
           };
         })
+        .filter(monitorableChild)
         .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
       setChildren(nextChildren);
       await writeChildMonitoringCache(
@@ -584,7 +607,7 @@ export default function MidwifeChildMonitoring() {
       );
     } catch (e) {
       setError(e.message || "Could not load district children.");
-      // Keep previously cached children when network refresh fails.
+      if (navigator.onLine) setChildren([]);
     } finally {
       setLoading(false);
     }
@@ -600,13 +623,39 @@ export default function MidwifeChildMonitoring() {
 
   useEffect(() => {
     if (isMidwife || (isNurse && authorizationChecked)) void loadChildren();
-  }, [loadChildren, isMidwife, isNurse, authorizationChecked]);
+  }, [loadChildren, isMidwife, isNurse, authorizationChecked, online]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      selected &&
+      !children.some((c) => String(c.id) === String(selected.id))
+    ) {
+      const d = draftRef.current;
+      if (d)
+        void writeChildMonitoringDraft(
+          user,
+          d.childId,
+          d.section,
+          d.recordKey,
+          d.data,
+        ).catch((e) => setError(e.message));
+      setSelected(null);
+      setFormOpen(false);
+      setDraftReady(false);
+      draftRef.current = null;
+      setSmsTarget(null);
+      setRecords(EMPTY);
+    }
+  }, [loading, children, selected, user]);
 
   const loadRecords = useCallback(
     async (child) => {
-      if (!child?.health_record?.id) return;
+      if (!child?.health_record?.id || !monitorableChild(child)) return;
       setLoadingRecords(true);
       try {
+        if (navigator.onLine)
+          await verifyChildMonitoringScope(user, child.health_record.id);
         const cachedRecords = await readChildMonitoringCache(
           user,
           "records",
@@ -751,6 +800,7 @@ export default function MidwifeChildMonitoring() {
     setSmsError("");
     setSmsNotice("");
     try {
+      await verifyChildMonitoringScope(user, smsTarget.childId);
       const { data, error: requestError } = await supabase.functions.invoke(
         "mchms-child-sms",
         {
@@ -789,7 +839,7 @@ export default function MidwifeChildMonitoring() {
   }
 
   const openChild = (child) => {
-    if (!child.health_record) return;
+    if (!child.health_record || !monitorableChild(child)) return;
     setSelected(child);
     setSection("monitoring");
     setRecords(EMPTY);
@@ -799,6 +849,15 @@ export default function MidwifeChildMonitoring() {
     if (navigator.onLine) void loadChildSms(child.health_record.id);
   };
   const startForm = async (record) => {
+    if (!monitorableChild(selected)) return;
+    try {
+      if (navigator.onLine)
+        await verifyChildMonitoringScope(user, selected.health_record.id);
+    } catch (e) {
+      setError(e.message);
+      void loadChildren();
+      return;
+    }
     const cfg = SECTIONS[section];
     const initial = Object.fromEntries(
       Object.entries(cfg.fields).map(([field, type]) => [
@@ -900,7 +959,12 @@ export default function MidwifeChildMonitoring() {
   };
 
   const save = async () => {
-    if (!selected?.health_record?.id || saving || (isNurse && !authorized))
+    if (
+      !monitorableChild(selected) ||
+      !selected?.health_record?.id ||
+      saving ||
+      (isNurse && !authorized)
+    )
       return;
     const cfg = SECTIONS[section];
     const requiredDate = cfg.date;
@@ -977,6 +1041,7 @@ export default function MidwifeChildMonitoring() {
     }
   };
   const remove = async (record) => {
+    if (!monitorableChild(selected)) return;
     if (
       (isNurse && !authorized) ||
       !window.confirm("Delete this monitoring record? This cannot be undone.")
@@ -1035,6 +1100,7 @@ export default function MidwifeChildMonitoring() {
     const q = search.trim().toLowerCase();
     return children.filter(
       (c) =>
+        monitorableChild(c) &&
         (barangay === "all" || String(c.barangay?.id) === barangay) &&
         (!q ||
           [

@@ -22,6 +22,7 @@ import {
   ScrollText,
   Download,
   BookOpen,
+  Archive,
 } from "lucide-react";
 
 import { supabase } from "../lib/supabase";
@@ -199,6 +200,11 @@ const MENUS = {
       name: "Data Exports",
       path: "/dashboard/it-admin/exports",
       icon: Download,
+    },
+    {
+      name: "Archived Records",
+      path: "/dashboard/it-admin/archived-records",
+      icon: Archive,
     },
     {
       name: "Audit Logs",

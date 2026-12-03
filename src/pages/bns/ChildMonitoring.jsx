@@ -379,6 +379,52 @@ function getFullName(resident) {
     .join(" ");
 }
 
+// Unknown archive status is not treated as active.
+const activeChild = (child) =>
+  child?.is_archived === false && child?.households?.is_archived === false;
+async function verifyResident(id) {
+  const { data, error } = await supabase
+    .from("residents")
+    .select("id,is_archived,households!inner(is_archived)")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!activeChild(data))
+    throw new Error("Resident or household is archived or unavailable.");
+  return data;
+}
+async function visibleChildren(rows) {
+  if (!navigator.onLine) return rows.filter(activeChild);
+  const ids = rows.map((c) => c.id).filter((id) => /^\d+$/.test(String(id)));
+  const verified = new Set();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase
+      .from("residents")
+      .select("id,is_archived,households!inner(is_archived)")
+      .in("id", ids.slice(i, i + 200));
+    if (error) throw error;
+    for (const row of data || [])
+      if (activeChild(row)) verified.add(String(row.id));
+  }
+  return rows
+    .filter((c) => verified.has(String(c.id)))
+    .map((c) => ({
+      ...c,
+      is_archived: false,
+      households: { ...c.households, is_archived: false },
+    }));
+}
+
+async function verifyHealthRecord(id) {
+  const { data, error } = await supabase
+    .from("child_health_records")
+    .select("resident_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Child record unavailable.");
+  await verifyResident(data.resident_id);
+}
 export default function ChildMonitoring() {
   const [user, setUser] = useState(null);
 
@@ -467,6 +513,7 @@ export default function ChildMonitoring() {
     setChildSmsError("");
     setChildSmsVerified(false);
     try {
+      await verifyHealthRecord(id);
       const data = await invokeChildSms({
         action: "history",
         child_health_record_id: id,
@@ -530,6 +577,7 @@ export default function ChildMonitoring() {
     setChildSmsError("");
     setChildSmsSuccess("");
     try {
+      await verifyHealthRecord(selectedChild.health_record.id);
       const data = await invokeChildSms({
         action: "send",
         child_health_record_id: selectedChild.health_record.id,
@@ -762,15 +810,25 @@ export default function ChildMonitoring() {
     setSyncing(true);
     setSyncError("");
     try {
+      if (await pendingMonitoringCount(user.id)) {
+        for (const item of await readMonitoringPendingQueue(user.id)) {
+          const id =
+            item.childHealthRecordId ??
+            item.child_health_record_id ??
+            item.childId ??
+            item.data?.child_health_record_id;
+          if (!id)
+            throw new Error(
+              "Pending monitoring target cannot be verified. Contact IT.",
+            );
+          await verifyHealthRecord(id);
+        }
+      }
       const result = await syncMonitoring(user.id);
       await flushMonitoringAudit(user.id);
       if (result.error) setSyncError(result.error);
       if (!result.error) {
         await fetchChildren();
-        if (selectedChild) {
-          await fetchChildRecords(selectedChild);
-          await fetchChildSmsHistory(selectedChild);
-        }
       }
     } catch (e) {
       setSyncError(e.message);
@@ -813,12 +871,19 @@ export default function ChildMonitoring() {
     if (!user?.id) return;
     try {
       setLoading(true);
-      setChildren(await cachedMonitoringChildren(user.id));
+      setChildren([]);
+      if (!navigator.onLine)
+        setChildren(
+          await visibleChildren(await cachedMonitoringChildren(user.id)),
+        );
       if (navigator.onLine) {
         try {
-          setChildren(await refreshMonitoringChildren(user.id));
+          setChildren(
+            await visibleChildren(await refreshMonitoringChildren(user.id)),
+          );
         } catch (error) {
-          console.warn("Using cached child list:", error);
+          setChildren([]);
+          setSyncError(error.message);
         }
       }
       await updatePending();
@@ -835,6 +900,9 @@ export default function ChildMonitoring() {
     try {
       setLoadingRecords(true);
       const id = child.health_record.id;
+      if (navigator.onLine) await verifyHealthRecord(id);
+      else if (!activeChild(child))
+        throw new Error("Archive status unavailable.");
       setRecords(await cachedMonitoringRecords(user.id, id));
       if (navigator.onLine) {
         try {
@@ -852,6 +920,7 @@ export default function ChildMonitoring() {
   }
 
   function openChild(child) {
+    if (!activeChild(child)) return;
     if (!child.health_record) {
       alert(
         "This child has not been registered yet. Please register the child first.",
@@ -951,6 +1020,13 @@ export default function ChildMonitoring() {
       setSaving(true);
 
       const childHealthRecordId = selectedChild.health_record.id;
+      if (
+        !children.some(
+          (c) => String(c.id) === String(selectedChild.id) && activeChild(c),
+        )
+      )
+        throw new Error("Child no longer available for monitoring.");
+      if (navigator.onLine) await verifyHealthRecord(childHealthRecordId);
 
       let table = sectionConfig[activeSection].table;
       let data = {};
@@ -1208,6 +1284,14 @@ export default function ChildMonitoring() {
   async function handleDelete(section, record) {
     if (!window.confirm("Are you sure you want to delete this record?")) return;
     try {
+      if (
+        !children.some(
+          (c) => String(c.id) === String(selectedChild?.id) && activeChild(c),
+        )
+      )
+        throw new Error("Child unavailable.");
+      if (navigator.onLine)
+        await verifyHealthRecord(selectedChild.health_record.id);
       await deleteMonitoringLocal(
         user.id,
         selectedChild.health_record.id,
@@ -1232,6 +1316,19 @@ export default function ChildMonitoring() {
     }
   }
 
+  useEffect(() => {
+    if (
+      !loading &&
+      selectedChild &&
+      !children.some((c) => String(c.id) === String(selectedChild.id))
+    ) {
+      if (showForm) return; // Keep unfinished draft available; saving is blocked.
+      ++smsRequestRef.current;
+      setShowChildModal(false);
+      setSelectedChild(null);
+      setChildSmsTarget(null);
+    }
+  }, [children, loading, selectedChild, showForm]);
   const filteredChildren = useMemo(() => {
     const keyword = search.toLowerCase().trim();
 

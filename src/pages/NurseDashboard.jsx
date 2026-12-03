@@ -17,6 +17,50 @@ import {
 import DashboardLayout from "../components/DashboardLayout";
 import { supabase } from "../lib/supabase";
 
+const one = (v) => (Array.isArray(v) ? v[0] : v);
+async function verifyDashboardAccount(user) {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id,role,district_id,barangay_id,is_active,is_retired")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !data ||
+    data.role !== user.role ||
+    data.is_active !== true ||
+    data.is_retired !== false ||
+    String(data.district_id) !== String(user.district_id) ||
+    String(data.barangay_id ?? "") !== String(user.barangay_id ?? "")
+  )
+    throw new Error(
+      "Account inactive, retired or assignment changed. Please sign in again.",
+    );
+}
+function eligibleResident(resident) {
+  return (
+    resident?.is_archived === false &&
+    one(resident.households)?.is_archived === false
+  );
+}
+async function filterPostpartumRows(rows) {
+  const ids = [
+    ...new Set(rows.map((r) => r.pregnancy_id).filter((id) => id != null)),
+  ];
+  const allowed = new Set();
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase
+      .from("pregnant_women")
+      .select("id,is_archived,residents(is_archived,households(is_archived))")
+      .in("id", ids.slice(i, i + 100))
+      .eq("is_archived", false);
+    if (error) throw error;
+    for (const p of data || [])
+      if (eligibleResident(one(p.residents))) allowed.add(String(p.id));
+  }
+  return rows.filter((r) => allowed.has(String(r.pregnancy_id)));
+}
+
 const STATUS_STYLES = {
   submitted: "bg-amber-100 text-amber-700",
   reviewed: "bg-emerald-100 text-emerald-700",
@@ -32,7 +76,10 @@ function getDisplayName(user) {
     .join(" ")
     .trim();
 
-  return name || user.username || "Unknown Midwife";
+  return (
+    (name || user.username || "Unknown Midwife") +
+    (user.is_retired === true ? " (Retired)" : "")
+  );
 }
 
 function formatDate(value) {
@@ -69,7 +116,13 @@ function formatReportingPeriod(month, year) {
 function formatStatus(status) {
   if (!status) return "Unknown";
 
-  return status.charAt(0).toUpperCase() + status.slice(1);
+  return (
+    {
+      forwarded_to_cho: "Forwarded to CHO",
+      cho_approved: "CHO Approved",
+      returned_by_cho: "Returned by CHO",
+    }[status] || status.charAt(0).toUpperCase() + status.slice(1)
+  );
 }
 
 function StatCard({
@@ -172,6 +225,8 @@ function NurseDashboard() {
     setError("");
 
     try {
+      if (user.role !== "nurse") throw new Error("Nurse account required.");
+      await verifyDashboardAccount(user);
       // 1. Get the nurse's assigned district.
       const districtRequest = supabase
         .from("districts")
@@ -204,7 +259,14 @@ function NurseDashboard() {
         )
         .eq("nurse_id", user.id)
         .eq("district_id", user.district_id)
-        .in("status", ["submitted", "reviewed", "returned"])
+        .in("status", [
+          "submitted",
+          "reviewed",
+          "returned",
+          "forwarded_to_cho",
+          "cho_approved",
+          "returned_by_cho",
+        ])
         .order("submitted_at", { ascending: false, nullsFirst: false });
 
       const [
@@ -235,7 +297,9 @@ function NurseDashboard() {
       if (midwifeIds.length > 0) {
         const { data: midwifeData, error: midwifeError } = await supabase
           .from("users")
-          .select("id, username, first_name, middle_name, last_name")
+          .select(
+            "id, username, first_name, middle_name, last_name, is_retired",
+          )
           .in("id", midwifeIds);
 
         if (midwifeError) throw midwifeError;
@@ -251,6 +315,10 @@ function NurseDashboard() {
         setMidwives({});
       }
     } catch (err) {
+      setReports([]);
+      setMidwives({});
+      setBarangayCount(0);
+      setDistrictName("");
       console.error("Error loading Nurse Dashboard:", err);
 
       setError(
@@ -273,8 +341,13 @@ function NurseDashboard() {
     (report) => report.status === "submitted",
   ).length;
 
-  const reviewedCount = reports.filter(
-    (report) => report.status === "reviewed",
+  const reviewedCount = reports.filter((report) =>
+    [
+      "reviewed",
+      "forwarded_to_cho",
+      "cho_approved",
+      "returned_by_cho",
+    ].includes(report.status),
   ).length;
 
   const returnedCount = reports.filter(
@@ -417,7 +490,7 @@ function NurseDashboard() {
             <StatCard
               title="Reviewed Reports"
               value={reviewedCount}
-              description="Reports marked as reviewed"
+              description="Reviewed or forwarded to CHO"
               icon={CheckCircle2}
               iconColor="text-emerald-700"
               iconBackground="bg-emerald-50"
@@ -699,6 +772,7 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
       setError("");
       setRows([]);
       try {
+        await verifyDashboardAccount(user);
         const token = sessionStorage.getItem("mchms_session_token");
         if (!token) throw new Error("Please sign in again.");
         if (!navigator.onLine)
@@ -712,7 +786,9 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
         if (error) throw error;
         if (!Array.isArray(data))
           throw new Error("Unexpected dashboard response.");
-        if (!cancelled) setRows(data);
+        await verifyDashboardAccount(user);
+        const eligible = await filterPostpartumRows(data);
+        if (!cancelled) setRows(eligible);
       } catch (err) {
         if (!cancelled)
           setError(err.message || "Postpartum notifications unavailable.");

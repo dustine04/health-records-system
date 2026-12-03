@@ -78,14 +78,6 @@ export async function getHouseholdCache(userId) {
       } else {
         houses.unshift(item);
       }
-    } else if (m.type === 'household-delete') {
-      const index = houses.findIndex(
-        (h) => String(h.id) === String(m.entityId),
-      );
-
-      if (index >= 0) houses.splice(index, 1);
-
-      delete residents[String(m.entityId)];
     } else if (m.type === 'resident-save') {
       const arr = residents[hid] || [];
 
@@ -118,26 +110,17 @@ export async function getHouseholdCache(userId) {
       }
 
       residents[hid] = ordered(arr);
-    } else if (m.type === 'resident-delete') {
-      const arr = residents[hid] || [];
-
-      const removed = arr.find(
-        (r) => String(r.id) === String(m.entityId),
-      );
-
-      residents[hid] = arr.filter(
-        (r) => String(r.id) !== String(m.entityId),
-      );
-
-      if (removed?.is_household_head) {
-        const h = houses.find((x) => String(x.id) === hid);
-        if (h) h.household_head = null;
-      }
+    } else if (m.type === 'resident-archive' || m.type === 'household-archive') {
+      if (isRejectedArchive(m)) continue;
+      const rows = m.type === 'resident-archive' ? (residents[hid] || []) : houses;
+      const item = rows.find(r => key(r.id) === key(m.entityId));
+      if (item) Object.assign(item, m.data, { _pending: true });
     }
+
   }
 
   for (const h of houses) {
-    h.resident_count = (residents[String(h.id)] || []).length;
+    h.resident_count = (residents[String(h.id)] || []).filter(r => !r.is_archived).length;
   }
 
   return {
@@ -226,102 +209,60 @@ export async function refreshHouseholdCache(userId) {
   return getHouseholdCache(userId);
 }
 
-export async function saveHouseholdLocal(userId, entityId, data) {
+export async function saveHouseholdLocal(userId, entityId, data, headData = null) {
   const id = entityId || freshId();
-
-  await householdDB.queue.add({
-    uuid: crypto.randomUUID(),
-    userId: key(userId),
-    createdAt: Date.now(),
-    type: 'household-save',
-    entityId: id,
-    data,
+  if (!entityId && (!headData?.first_name?.trim() || !headData?.last_name?.trim() || !headData.birth_date || !headData.sex || !headData.civil_status)) {
+    throw new Error('Complete household head information is required.');
+  }
+  await householdDB.transaction('rw', householdDB.queue, async () => {
+    const existing = await queueRows(userId);
+    const createdAt = Math.max(Date.now(), ...existing.map(m => Number(m.createdAt) + 1));
+    await householdDB.queue.add({
+      uuid: crypto.randomUUID(), userId: key(userId), createdAt,
+      type: 'household-save', entityId: id,
+      data: entityId ? data : { ...data, household_head: fullName(headData) },
+    });
+    if (!entityId) {
+      await householdDB.queue.add({
+        uuid: crypto.randomUUID(), userId: key(userId), createdAt: createdAt + 1,
+        type: 'resident-save', householdId: id, entityId: freshId(),
+        data: { ...headData, is_household_head: true, relationship_to_head: 'Head' },
+      });
+    }
   });
-
   return id;
 }
 
-export async function deleteHouseholdLocal(userId, entityId) {
-  // Local-only household: discard all its queued changes.
-  // Nothing needs to be uploaded or audited.
-  if (isLocal(entityId)) {
-    await householdDB.transaction(
-      'rw',
-      householdDB.queue,
-      async () => {
-        for (const m of await queueRows(userId)) {
-          if (
-            String(m.entityId) === String(entityId) ||
-            String(m.householdId) === String(entityId)
-          ) {
-            await householdDB.queue.delete(m.uuid);
-          }
-        }
-      },
-    );
-
-    return;
-  }
-
-  await householdDB.queue.add({
-    uuid: crypto.randomUUID(),
-    userId: key(userId),
-    createdAt: Date.now(),
-    type: 'household-delete',
-    entityId,
-  });
+export async function deleteHouseholdLocal() {
+  throw new Error('Permanent deletion is disabled. Use archive instead.');
 }
 
-export async function saveResidentLocal(
-  userId,
-  householdId,
-  entityId,
-  data,
-) {
+export async function saveResidentLocal(userId, householdId, entityId, data) {
   const id = entityId || freshId();
-
-  await householdDB.queue.add({
-    uuid: crypto.randomUUID(),
-    userId: key(userId),
-    createdAt: Date.now(),
-    type: 'resident-save',
-    householdId,
-    entityId: id,
-    data,
+  await householdDB.transaction('rw', householdDB.queue, householdDB.snapshots, async () => {
+    const cache = await getHouseholdCache(userId);
+    const members = cache.residents[String(householdId)] || [];
+    const norm = v => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (members.some(r => String(r.id) !== String(entityId) &&
+      ['first_name', 'middle_name', 'last_name'].every(k => norm(r[k]) === norm(data[k])) && r.birth_date === data.birth_date)) {
+      throw new Error('This person may already be registered. Review existing residents first.');
+    }
+    if (data.is_household_head && members.some(r => r.is_household_head === true && String(r.id) !== String(entityId))) {
+      throw new Error('A household head already exists. Update the existing head first.');
+    }
+    const existing = await queueRows(userId);
+    await householdDB.queue.add({
+      uuid: crypto.randomUUID(), userId: key(userId),
+      createdAt: Math.max(Date.now(), ...existing.map(m => Number(m.createdAt) + 1)),
+      type: 'resident-save', householdId, entityId: id,
+      data: data.is_household_head ? { ...data, relationship_to_head: 'Head' } : data,
+    });
   });
-
   return id;
 }
 
-export async function deleteResidentLocal(
-  userId,
-  householdId,
-  entityId,
-) {
-  if (isLocal(entityId)) {
-    await householdDB.transaction(
-      'rw',
-      householdDB.queue,
-      async () => {
-        for (const m of await queueRows(userId)) {
-          if (String(m.entityId) === String(entityId)) {
-            await householdDB.queue.delete(m.uuid);
-          }
-        }
-      },
-    );
-
-    return;
-  }
-
-  await householdDB.queue.add({
-    uuid: crypto.randomUUID(),
-    userId: key(userId),
-    createdAt: Date.now(),
-    type: 'resident-delete',
-    householdId,
-    entityId,
-  });
+export async function deleteResidentLocal() {
+  throw new Error('Permanent deletion is disabled. Use archive instead.');
 }
 
 /* =========================================================
@@ -433,6 +374,14 @@ async function storeMap(userId, local, server) {
 ========================================================= */
 
 async function applyRemoteMutation(userId, m) {
+  if (m.type.endsWith('-archive')) {
+    const id = await resolveId(userId, m.entityId);
+    const table = m.type === 'resident-archive' ? 'residents' : 'households';
+    const { data, error } = await supabase.from(table).update(m.data).eq('id', id).select('id').single();
+    if (error) throw error;
+    if (!data?.id) throw new Error('Archive change not confirmed');
+    return { action: `${table === 'residents' ? 'resident' : 'household'}_${m.data.is_archived ? 'archived' : 'restored'}`, entity_type: table, entity_id: id, details: { queue_uuid: m.uuid, module: 'BHW Household Management' } };
+  }
   /* -------------------------------
      HOUSEHOLD SAVE
   -------------------------------- */
@@ -508,23 +457,7 @@ async function applyRemoteMutation(userId, m) {
   -------------------------------- */
 
   if (m.type === 'household-delete') {
-    const id = await resolveId(userId, m.entityId);
-
-    const { data, error } = await supabase
-      .from('households')
-      .delete()
-      .eq('id', id)
-      .select('id');
-
-    if (error) throw error;
-
-    if (!data?.length) {
-      throw new Error(
-        'Household deletion not authorized or record missing',
-      );
-    }
-
-    return auditFor(m, id, null, false);
+    throw new Error('Legacy deletion blocked. Ask IT to review the pending change.');
   }
 
   /* -------------------------------
@@ -628,57 +561,7 @@ async function applyRemoteMutation(userId, m) {
   -------------------------------- */
 
   if (m.type === 'resident-delete') {
-    const id = await resolveId(
-      userId,
-      m.entityId,
-    );
-
-    const hid = await resolveId(
-      userId,
-      m.householdId,
-    );
-
-    const {
-      data: existing,
-      error: findError,
-    } = await supabase
-      .from('residents')
-      .select('is_household_head')
-      .eq('id', id)
-      .maybeSingle();
-
-    if (findError) throw findError;
-
-    if (!existing) {
-      throw new Error(
-        'Resident deletion not authorized or record missing',
-      );
-    }
-
-    const { data, error } = await supabase
-      .from('residents')
-      .delete()
-      .eq('id', id)
-      .select('id');
-
-    if (error) throw error;
-
-    if (!data?.length) {
-      throw new Error(
-        'Resident deletion not authorized or record missing',
-      );
-    }
-
-    if (existing.is_household_head) {
-      const { error: he } = await supabase
-        .from('households')
-        .update({ household_head: null })
-        .eq('id', hid);
-
-      if (he) throw he;
-    }
-
-    return auditFor(m, id, hid, false);
+    throw new Error('Legacy deletion blocked. Ask IT to review the pending change.');
   }
 
   throw new Error(`Unknown queue action: ${m.type}`);
@@ -709,9 +592,13 @@ export async function syncHouseholds(userId) {
 
   syncRunning = true;
   let uploaded = 0;
+  let blocked = 0;
+  let rejected = 0;
 
   try {
     for (const m of await queueRows(userId)) {
+      if (isBlockedLegacy(m)) { blocked++; continue; }
+      if (isRejectedArchive(m)) { rejected++; continue; }
       try {
         let audit = m.audit;
 
@@ -736,8 +623,15 @@ export async function syncHouseholds(userId) {
 
         uploaded++;
       } catch (error) {
+        if (m.syncStatus !== "audit_pending" && m.type.endsWith("-archive") && m.data?.is_archived === true && /^(Resident|Household) has an ongoing pregnancy[.!]?$/i.test(error.message || "")) {
+          await householdDB.queue.update(m.uuid, { syncStatus: "archive_rejected", rejectionReason: error.message });
+          rejected++;
+          continue;
+        }
         return {
+          rejected,
           uploaded,
+          blocked,
           error:
             error.message || 'Synchronization failed',
         };
@@ -746,9 +640,96 @@ export async function syncHouseholds(userId) {
 
     return {
       uploaded,
+      blocked,
+      rejected,
       error: null,
     };
   } finally {
     syncRunning = false;
   }
+}
+
+
+const ongoingPregnancyStatuses = ['active', 'for_review', 'high_risk', 'referred'];
+
+export async function verifyArchivePregnancy(householdId, residentId = null) {
+  if (!navigator.onLine) throw new Error('Connect to the internet to verify pregnancy status before archiving.');
+  if (isLocal(householdId) || (residentId != null && isLocal(residentId)))
+    throw new Error('Synchronize the record before archiving.');
+  let query = supabase.from('pregnant_women')
+    .select('id,residents!inner(household_id)')
+    .in('status', ongoingPregnancyStatuses);
+  query = residentId == null
+    ? query.eq('residents.household_id', householdId)
+    : query.eq('resident_id', residentId).eq('residents.household_id', householdId);
+  const { data, error } = await query.limit(1);
+  if (error) throw new Error('Unable to verify pregnancy status: ' + error.message);
+  if (data?.length) throw new Error(residentId == null
+    ? 'Household has an ongoing pregnancy' : 'Resident has an ongoing pregnancy');
+}
+
+export function isRejectedArchive(m) {
+  return ['resident-archive', 'household-archive'].includes(m.type) && m.syncStatus === 'archive_rejected';
+}
+export async function discardRejectedArchive(userId, uuid) {
+  if (syncRunning) throw new Error('Wait for synchronization to finish.');
+  await householdDB.transaction('rw', householdDB.queue, async () => {
+    const m = await householdDB.queue.get(uuid);
+    if (!m || key(m.userId) !== key(userId) || !isRejectedArchive(m))
+      throw new Error('Rejected request is no longer available.');
+    await householdDB.queue.delete(uuid);
+  });
+}
+
+export async function queueHouseholdArchive(userId, householdId, residentId, archived, reason) {
+  if (syncRunning) throw new Error('Wait for synchronization to finish.');
+  if (archived && !String(reason || '').trim()) throw new Error('Archive reason required.');
+  const cache = await getHouseholdCache(userId);
+  const house = cache.households.find(h => key(h.id) === key(householdId));
+  const member = residentId == null ? null : (cache.residents[key(householdId)] || []).find(r => key(r.id) === key(residentId));
+  if (!house || (residentId != null && !member)) throw new Error('Record unavailable.');
+  if (member && house.is_archived) throw new Error('Restore the household first.');
+  if (archived && member?.is_household_head) throw new Error('Assign another household head first.');
+  if (archived) await verifyArchivePregnancy(householdId, residentId);
+  if (syncRunning) throw new Error('Wait for synchronization to finish.');
+  const rows = await queueRows(userId);
+  await householdDB.queue.add({ uuid: crypto.randomUUID(), userId: key(userId), createdAt: Math.max(Date.now(), ...rows.map(m => Number(m.createdAt)+1)), type: member ? 'resident-archive' : 'household-archive', householdId, entityId: member?.id ?? householdId, data: { is_archived: archived, archived_at: archived ? new Date().toISOString() : null, archived_by: archived ? userId : null, archive_reason: archived ? reason.trim() : null } });
+}
+
+
+// Only unresolved legacy delete requests may be changed here.
+export function isBlockedLegacy(m) {
+  return ['household-delete', 'resident-delete'].includes(m.type) && m.syncStatus !== 'audit_pending';
+}
+
+export async function resolveLegacyHouseholdDeletes(userId, uuid = null, reason = null) {
+  if (syncRunning) throw new Error('Wait for synchronization to finish.');
+  if (reason !== null && (!uuid || !String(reason).trim())) throw new Error('Select one request and enter an archive reason.');
+  syncRunning = true;
+  try {
+    if (reason !== null) {
+      const m = await householdDB.queue.get(uuid);
+      if (!m || key(m.userId) !== key(userId) || !isBlockedLegacy(m)) throw new Error('Request unavailable.');
+      await verifyArchivePregnancy(m.type === 'resident-delete' ? m.householdId : m.entityId, m.type === 'resident-delete' ? m.entityId : null);
+    }
+    return await householdDB.transaction('rw', householdDB.queue, householdDB.snapshots, async () => {
+      const rows = await queueRows(userId);
+      const targets = rows.filter(m => isBlockedLegacy(m) && (uuid === null || m.uuid === uuid));
+      if (uuid !== null && !targets.length) throw new Error('Request is no longer available. Refresh the list.');
+      if (reason !== null) {
+        const m = targets[0];
+        const cache = await getHouseholdCache(userId);
+        const resident = m.type === 'resident-delete';
+        const hid = resident ? m.householdId : m.entityId;
+        const house = cache.households.find(h => key(h.id) === key(hid));
+        const member = resident ? (cache.residents[key(hid)] || []).find(r => key(r.id) === key(m.entityId)) : null;
+        if (!house || (resident && !member)) throw new Error('Record unavailable in cache. Refresh online or ask IT to verify.');
+        if (resident && (house.is_archived || member.is_household_head)) throw new Error('Restore the household or assign another household head first.');
+        if (rows.some(r => r.type === m.type.replace('-delete','-archive') && key(r.entityId) === key(m.entityId))) throw new Error('An archive or restore is already queued. Discard the legacy request instead.');
+        await householdDB.queue.add({uuid: crypto.randomUUID(), userId: key(userId), createdAt: Math.max(Date.now(), ...rows.map(r => Number(r.createdAt)+1)), type: m.type.replace('-delete','-archive'), entityId: m.entityId, householdId: hid, data: {is_archived: true, archived_at: new Date().toISOString(), archived_by: userId, archive_reason: String(reason).trim()}});
+      }
+      await householdDB.queue.bulkDelete(targets.map(m => m.uuid));
+      return targets.length;
+    });
+  } finally { syncRunning = false; }
 }

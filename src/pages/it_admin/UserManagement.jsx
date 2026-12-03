@@ -9,6 +9,7 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  Trash2,
 } from "lucide-react";
 
 import DashboardLayout from "../../components/DashboardLayout";
@@ -44,6 +45,66 @@ export default function UserManagement() {
   const [success, setSuccess] = useState("");
 
   const [confirmUser, setConfirmUser] = useState(null);
+  const [deleteUser, setDeleteUser] = useState(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const canDelete = (user) =>
+    user.is_active === false &&
+    !user.is_retired &&
+    !["it_admin", "cho_admin"].includes(user.role);
+
+  const permanentlyDelete = async () => {
+    if (
+      !deleteUser ||
+      !canDelete(deleteUser) ||
+      updatingId !== null ||
+      deleteConfirmation !== "DELETE" ||
+      deleteReason.trim().length < 10
+    )
+      return;
+    setUpdatingId(deleteUser.id);
+    setDeleteError("");
+    setError("");
+    setSuccess("");
+    try {
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Please sign in again.");
+      if (!navigator.onLine) throw new Error("Internet connection required.");
+      const { data, error } = await supabase.rpc("it_delete_user", {
+        p_token: token,
+        p_user_id: deleteUser.id,
+        p_reason: deleteReason.trim(),
+        p_confirmation: deleteConfirmation,
+      });
+      if (error) throw error;
+      if (data?.success !== true) throw new Error("Deletion not confirmed.");
+      if (data.outcome === "retired") {
+        setUsers((previous) =>
+          previous.map((u) =>
+            u.id === deleteUser.id
+              ? { ...u, is_retired: true, is_active: false }
+              : u,
+          ),
+        );
+        setSuccess(
+          `${nameOf(deleteUser)} was permanently retired. Historical records preserved.`,
+        );
+      } else if (data.outcome === "deleted") {
+        setUsers((previous) => previous.filter((u) => u.id !== deleteUser.id));
+        setSuccess(
+          `${nameOf(deleteUser)} was permanently deleted. Audit entry recorded.`,
+        );
+      } else {
+        throw new Error("Unknown removal outcome. Refresh records.");
+      }
+      setDeleteUser(null);
+    } catch (err) {
+      setDeleteError(err.message || "Unable to delete account.");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -60,7 +121,7 @@ export default function UserManagement() {
         supabase
           .from("users")
           .select(
-            "id,username,first_name,middle_name,last_name,role,is_active,district_id,barangay_id,created_at",
+            "id,username,first_name,middle_name,last_name,role,is_active,is_retired,district_id,barangay_id,created_at",
           )
           .order("id", { ascending: false })
           .limit(1000),
@@ -114,10 +175,13 @@ export default function UserManagement() {
       const matchesRole = role === "all" || user.role === role;
 
       const matchesStatus =
-        status === "all" ||
-        (status === "active"
-          ? user.is_active === true
-          : user.is_active !== true);
+        status === "retired"
+          ? user.is_retired === true
+          : !user.is_retired &&
+            (status === "all" ||
+              (status === "active"
+                ? user.is_active === true
+                : user.is_active !== true));
 
       return matchesSearch && matchesRole && matchesStatus;
     });
@@ -144,18 +208,20 @@ export default function UserManagement() {
   // ACCOUNT STATISTICS
   // ==========================================
 
-  const totalUsers = users.length;
+  const totalUsers = users.filter((user) => !user.is_retired).length;
 
   const activeUsers = users.filter((user) => user.is_active === true).length;
 
-  const inactiveUsers = users.filter((user) => user.is_active !== true).length;
+  const inactiveUsers = users.filter(
+    (user) => !user.is_retired && user.is_active !== true,
+  ).length;
 
   // ==========================================
   // ACTIVATE / DEACTIVATE USER
   // ==========================================
 
   const toggleUserStatus = async () => {
-    if (!confirmUser || updatingId !== null) return;
+    if (!confirmUser || confirmUser.is_retired || updatingId !== null) return;
 
     const user = confirmUser;
     const newStatus = user.is_active !== true;
@@ -230,7 +296,7 @@ export default function UserManagement() {
           <button
             type="button"
             onClick={load}
-            disabled={loading}
+            disabled={loading || updatingId !== null}
             className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
@@ -381,7 +447,8 @@ export default function UserManagement() {
               onChange={(e) => setStatus(e.target.value)}
               className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
             >
-              <option value="all">All statuses</option>
+              <option value="all">Current accounts</option>
+              <option value="retired">Retired accounts</option>
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
             </select>
@@ -443,7 +510,11 @@ export default function UserManagement() {
                               : "bg-red-50 text-red-700"
                           }`}
                         >
-                          {user.is_active ? "Active" : "Inactive"}
+                          {user.is_retired
+                            ? "Retired"
+                            : user.is_active
+                              ? "Active"
+                              : "Inactive"}
                         </span>
                       </td>
 
@@ -475,7 +546,7 @@ export default function UserManagement() {
                             setSuccess("");
                             setConfirmUser(user);
                           }}
-                          disabled={updatingId !== null}
+                          disabled={updatingId !== null || user.is_retired}
                           className={`inline-flex min-w-[110px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${
                             user.is_active
                               ? "bg-red-600 hover:bg-red-700"
@@ -495,9 +566,29 @@ export default function UserManagement() {
                           ) : (
                             <>
                               <CheckCircle2 size={14} />
-                              Activate
+                              {user.is_retired ? "Retired" : "Activate"}
                             </>
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingId !== null || !canDelete(user)}
+                          title={
+                            canDelete(user)
+                              ? "Remove account"
+                              : "Deactivate first; retired and administrator accounts are protected"
+                          }
+                          onClick={() => {
+                            setDeleteUser(user);
+                            setDeleteConfirmation("");
+                            setDeleteReason("");
+                            setDeleteError("");
+                            setError("");
+                            setSuccess("");
+                          }}
+                          className="ml-2 inline-flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Trash2 size={14} /> Remove
                         </button>
                       </td>
                     </tr>
@@ -597,6 +688,76 @@ export default function UserManagement() {
           )}
         </section>
 
+        {deleteUser && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-title"
+              className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+            >
+              <Trash2 size={26} className="mb-3 text-red-600" />
+              <h2
+                id="delete-title"
+                className="text-xl font-bold text-slate-800"
+              >
+                Permanently remove account?
+              </h2>
+              <p className="mt-3 text-sm text-slate-600">
+                Remove {nameOf(deleteUser)} ({deleteUser.username})? Accounts
+                with linked records will be permanently retired; accounts
+                without dependencies will be deleted. Medical records and
+                reports are preserved. This cannot be undone.
+              </p>
+              <label className="mt-4 block text-sm font-semibold">
+                Reason (at least 10 characters)
+                <textarea
+                  value={deleteReason}
+                  disabled={updatingId !== null}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-2"
+                  rows={3}
+                />
+              </label>
+              <label className="mt-3 block text-sm font-semibold">
+                Type DELETE to confirm
+                <input
+                  value={deleteConfirmation}
+                  disabled={updatingId !== null}
+                  onChange={(e) => setDeleteConfirmation(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-2"
+                />
+              </label>
+              {deleteError && (
+                <p role="alert" className="mt-3 text-sm text-red-700">
+                  {deleteError}
+                </p>
+              )}
+              <div className="mt-5 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={updatingId !== null}
+                  onClick={() => setDeleteUser(null)}
+                  className="rounded-lg border px-4 py-2 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={permanentlyDelete}
+                  disabled={
+                    updatingId !== null ||
+                    deleteConfirmation !== "DELETE" ||
+                    deleteReason.trim().length < 10
+                  }
+                  className="rounded-lg bg-red-600 px-4 py-2 text-white disabled:opacity-50"
+                >
+                  {updatingId !== null ? "Removing..." : "Remove account"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {/* CONFIRMATION MODAL */}
         {confirmUser && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

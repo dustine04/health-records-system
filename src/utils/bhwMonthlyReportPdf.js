@@ -39,14 +39,8 @@ const dateText = (value) => {
       });
 };
 
-const uniqueNames = (records = []) =>
-  [
-    ...new Set(
-      records
-        .map((item) => item.name)
-        .filter(Boolean)
-    ),
-  ];
+const reportName = (item) => `${item.name || ""}${item.is_archived || item.pregnancy?.is_archived ? " (Archived)" : ""}`;
+const uniqueNames = (records = []) => [...new Map(records.filter(item => item.name).map(item => [item.pregnant_woman_id ?? item.resident_id ?? item.name, reportName(item)])).values()];
 
 export async function downloadBhwMonthlyReportPdf({
   report,
@@ -532,7 +526,8 @@ export async function downloadBhwMonthlyReportPdf({
     return (
       Number.isFinite(age) &&
       age >= 10 &&
-      age <= 19
+      age <= 19 &&
+      woman.pregnancy_overlaps_month !== false
     );
   });
 
@@ -541,7 +536,7 @@ export async function downloadBhwMonthlyReportPdf({
 
     teenage.length
       ? teenage.map((woman) => [
-          woman.name,
+          reportName(woman),
           text(woman.age),
         ])
       : blankRows(2, 2)
@@ -619,7 +614,7 @@ export async function downloadBhwMonthlyReportPdf({
             woman.pregnancy_outcome || {};
 
           return [
-            woman.name,
+            reportName(woman),
             text(woman.age),
             text(outcome.baby_sex),
             text(outcome.birth_weight_kg),

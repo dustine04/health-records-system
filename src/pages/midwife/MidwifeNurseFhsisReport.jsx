@@ -459,7 +459,8 @@ function SourceReportList({
                 <div key={report.id} className="px-4 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-semibold text-slate-800">
-                      {report.sourceName || `Source report #${report.id}`}
+                      {report.sourceName || `Source report #${report.id}`}{" "}
+                      {report.sourceRetired ? "(Retired worker)" : ""}
                     </p>
 
                     <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
@@ -506,10 +507,12 @@ export default function MidwifeNurseFhsisReport() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [coverageWarnings, setCoverageWarnings] = useState([]);
 
   const districtId = currentUser?.district_id;
   const loadReportData = useCallback(async () => {
     setLoading(true);
+    setCoverageWarnings([]);
     setError("");
     setNotice("");
 
@@ -547,11 +550,12 @@ export default function MidwifeNurseFhsisReport() {
         supabase
           .from("users")
           .select(
-            "id, username, first_name, middle_name, last_name, role, district_id, is_active",
+            "id, username, first_name, middle_name, last_name, role, district_id, is_active, is_retired",
           )
           .eq("role", "nurse")
           .eq("district_id", districtId)
           .eq("is_active", true)
+          .eq("is_retired", false)
           .order("last_name", { ascending: true }),
 
         supabase
@@ -562,7 +566,7 @@ export default function MidwifeNurseFhsisReport() {
         supabase
           .from("bns_child_monthly_reports")
           .select(
-            "id, bns_id, barangay_id, report_month, report_year, status, report_data, submitted_at, reviewed_at, created_at",
+            "id, bns_id, barangay_id, report_month, report_year, status, report_data, submitted_at, reviewed_at, reviewed_by, created_at",
           )
           .eq("report_month", month)
           .eq("report_year", year)
@@ -571,7 +575,7 @@ export default function MidwifeNurseFhsisReport() {
         supabase
           .from("bhw_monthly_reports")
           .select(
-            "id, bhw_id, month, year, status, report_data, submitted_at, reviewed_at, created_at",
+            "id, bhw_id, month, year, status, report_data, submitted_at, reviewed_at, reviewed_by, created_at",
           )
           .eq("month", month)
           .eq("year", year)
@@ -580,7 +584,7 @@ export default function MidwifeNurseFhsisReport() {
         supabase
           .from("midwife_nurse_fhsis_reports")
           .select(
-            "id, reporting_month, reporting_year, district_id, midwife_id, nurse_id, report_title, status, submitted_at, reviewed_at, review_notes, reviewed_by, created_at",
+            "id, reporting_month, reporting_year, district_id, midwife_id, nurse_id, report_title, status, submitted_at, reviewed_at, review_notes, reviewed_by, created_at, report_data, source_snapshot",
           )
           .eq("reporting_month", month)
           .eq("reporting_year", year)
@@ -626,7 +630,7 @@ export default function MidwifeNurseFhsisReport() {
       setExistingReports(priorReportsResult.data || []);
 
       // --------------------------------------------------
-      // ACTIVE AREAS ASSIGNED BY THIS MIDWIFE ONLY
+      // CURRENT AND HISTORICAL AREAS ASSIGNED BY THIS MIDWIFE ONLY
       // --------------------------------------------------
       //
       // The assigned_by field must contain the logged-in
@@ -639,9 +643,10 @@ export default function MidwifeNurseFhsisReport() {
 
       const { data: assignments, error: assignmentsError } = await supabase
         .from("worker_area_assignments")
-        .select("id, worker_id, local_area_id, assigned_by, is_active")
-        .eq("assigned_by", currentUser.id)
-        .eq("is_active", true);
+        .select(
+          "id, worker_id, local_area_id, assigned_by, is_active, assigned_at",
+        )
+        .eq("assigned_by", currentUser.id);
 
       if (assignmentsError) throw assignmentsError;
 
@@ -689,7 +694,7 @@ export default function MidwifeNurseFhsisReport() {
           areasByWorker.set(workerKey, []);
         }
 
-        areasByWorker.get(workerKey).push(area);
+        areasByWorker.get(workerKey).push({ ...area, assignment });
       });
 
       // --------------------------------------------------
@@ -700,7 +705,7 @@ export default function MidwifeNurseFhsisReport() {
       // 1. It is approved.
       // 2. Its reporting month/year matches.
       // 3. Its barangay belongs to this district.
-      // 4. The BNS has an active area assignment made
+      // 4. The BNS has a verified area assignment made
       //    by the logged-in midwife.
       // 5. The report's barangay matches one of the
       //    BNS worker's areas assigned by this midwife.
@@ -728,7 +733,7 @@ export default function MidwifeNurseFhsisReport() {
         const { data, error: usersError } = await supabase
           .from("users")
           .select(
-            "id, username, first_name, middle_name, last_name, role, district_id",
+            "id, username, first_name, middle_name, last_name, role, district_id, is_retired",
           )
           .in("id", bnsIds);
 
@@ -736,31 +741,54 @@ export default function MidwifeNurseFhsisReport() {
 
         bnsUsersById = new Map(
           (data || [])
-            .filter(
-              (user) =>
-                user.role === "bns" && assignedWorkerIds.has(String(user.id)),
-            )
+            .filter((user) => user.role === "bns")
             .map((user) => [String(user.id), user]),
         );
       }
 
+      const warnings = [];
+      // Historical assignments alone cannot prove an end date. Require the
+      // current midwife's recorded review for inactive assignment coverage.
+      const eligibleAreas = (report, workerId) => {
+        const submitted = Date.parse(report.submitted_at || "");
+        return (areasByWorker.get(String(workerId)) || []).filter(
+          ({ assignment }) => {
+            const start = Date.parse(assignment.assigned_at || "");
+            return (
+              Number.isFinite(start) &&
+              Number.isFinite(submitted) &&
+              start <= submitted &&
+              (assignment.is_active === true ||
+                String(report.reviewed_by) === String(currentUser.id))
+            );
+          },
+        );
+      };
+      const relevant = (report, workerId) =>
+        assignedWorkerIds.has(String(workerId)) ||
+        String(report.reviewed_by) === String(currentUser.id);
       const verifiedBns = uniqueCandidateBns
         .filter((report) => {
           const workerId = String(report.bns_id);
           const worker = bnsUsersById.get(workerId);
-          const workerAreas = areasByWorker.get(workerId) || [];
+          const workerAreas = eligibleAreas(report, workerId);
 
-          if (!worker) return false;
-
-          // The report's barangay must be covered by this
-          // midwife's active assignments for this BNS.
-          return workerAreas.some(
-            (area) => String(area.barangay_id) === String(report.barangay_id),
-          );
+          const valid =
+            !!worker &&
+            workerAreas.some(
+              (area) => String(area.barangay_id) === String(report.barangay_id),
+            );
+          if (!valid && relevant(report, workerId))
+            warnings.push(
+              `BNS report #${report.id}: historical coverage could not be verified.`,
+            );
+          return valid;
         })
         .map((report) => ({
           ...report,
           sourceName: displayName(bnsUsersById.get(String(report.bns_id))),
+          sourceRetired:
+            bnsUsersById.get(String(report.bns_id))?.is_retired === true,
           barangayName: barangayNames.get(String(report.barangay_id)) || "",
         }));
 
@@ -770,14 +798,13 @@ export default function MidwifeNurseFhsisReport() {
       //
       // A BHW report is included only when:
       // 1. It is reviewed for the selected period.
-      // 2. The BHW has an active area assigned by this
+      // 2. The BHW has a verified area assigned by this
       //    particular midwife.
       // 3. The assigned area belongs to this district.
       // 4. If report_data.area_ids exists, it intersects
-      //    the BHW's currently assigned areas.
+      //    the BHW's verified assigned areas.
       //
-      // Legacy reports without area_ids use the BHW's
-      // current eligible assignments.
+      // Legacy reports without area_ids require reconciliation.
       // --------------------------------------------------
 
       const uniqueCandidateBhw = Array.from(
@@ -796,7 +823,7 @@ export default function MidwifeNurseFhsisReport() {
         const { data: bhwUsers, error: usersError } = await supabase
           .from("users")
           .select(
-            "id, username, first_name, middle_name, last_name, role, district_id",
+            "id, username, first_name, middle_name, last_name, role, district_id, is_retired",
           )
           .in("id", bhwIds);
 
@@ -804,19 +831,16 @@ export default function MidwifeNurseFhsisReport() {
 
         const bhwUsersById = new Map(
           (bhwUsers || [])
-            .filter(
-              (user) =>
-                user.role === "bhw" && assignedWorkerIds.has(String(user.id)),
-            )
+            .filter((user) => user.role === "bhw")
             .map((user) => [String(user.id), user]),
         );
 
         verifiedBhw = uniqueCandidateBhw
-          .filter((report) => bhwUsersById.has(String(report.bhw_id)))
+          .filter((report) => relevant(report, report.bhw_id))
           .map((report) => {
             const reportData = asObject(report.report_data);
 
-            const workerAreas = areasByWorker.get(String(report.bhw_id)) || [];
+            const workerAreas = eligibleAreas(report, report.bhw_id);
 
             const hasAreaIds = Array.isArray(reportData.area_ids);
 
@@ -833,7 +857,20 @@ export default function MidwifeNurseFhsisReport() {
               );
             });
 
-            if (coveredAreas.length === 0) return null;
+            if (
+              !bhwUsersById.has(String(report.bhw_id)) ||
+              !coveredAreas.length ||
+              !hasAreaIds ||
+              !reportData.area_ids.length ||
+              !reportData.area_ids.every((id) =>
+                coveredAreas.some((area) => String(area.id) === String(id)),
+              )
+            ) {
+              warnings.push(
+                `BHW report #${report.id}: complete saved area coverage could not be verified.`,
+              );
+              return null;
+            }
 
             const coveredBarangayNames = [
               ...new Set(
@@ -846,6 +883,8 @@ export default function MidwifeNurseFhsisReport() {
             return {
               ...report,
               sourceName: displayName(bhwUsersById.get(String(report.bhw_id))),
+              sourceRetired:
+                bhwUsersById.get(String(report.bhw_id))?.is_retired === true,
               barangayName: coveredBarangayNames.join(", "),
               coveredAreaIds: coveredAreas.map((area) => area.id),
             };
@@ -853,6 +892,7 @@ export default function MidwifeNurseFhsisReport() {
           .filter(Boolean);
       }
 
+      setCoverageWarnings(warnings);
       // Remove duplicate source report IDs.
       setBnsReports(
         Array.from(
@@ -874,6 +914,8 @@ export default function MidwifeNurseFhsisReport() {
       setError(err?.message || "Unable to load district source reports.");
       setBnsReports([]);
       setBhwReports([]);
+      setNurses([]);
+      setNurseId("");
     } finally {
       setLoading(false);
     }
@@ -905,9 +947,7 @@ export default function MidwifeNurseFhsisReport() {
   );
 
   const alreadySubmitted = existingReports.find(
-    (report) =>
-      String(report.nurse_id || "") === String(nurseId) &&
-      ["submitted", "reviewed"].includes(report.status),
+    (report) => !["draft", "returned"].includes(report.status),
   );
 
   const existingDraft = existingReports.find(
@@ -957,6 +997,8 @@ export default function MidwifeNurseFhsisReport() {
       maternal_postpartum_indicators: postpartumTotals,
     },
     indicator_limitations: [
+      "Historical assignment end dates are unavailable; inactive assignments require recorded review by this midwife.",
+      "Valid historical reports are retained regardless of worker retirement or patient archive status.",
       "This consolidation contains indicators available in the submitted BNS and BHW report_data JSON.",
       "Family-planning age groups are separated from contraceptive methods.",
       "Array record counts represent source snapshot records and are not added to numeric indicators.",
@@ -981,17 +1023,18 @@ export default function MidwifeNurseFhsisReport() {
       bns_district_filter: "barangays.district_id = midwife.district_id",
 
       bhw_district_filter:
-        "active worker_area_assignments -> local_areas -> barangays.district_id",
+        "verified current or historical assignments -> local_areas -> barangays.district_id",
 
       assignment_owner_filter:
         "worker_area_assignments.assigned_by = current midwife users.id",
 
-      active_assignment_filter: "worker_area_assignments.is_active = true",
+      assignment_history_rule:
+        "Assigned before submission; inactive assignments require review by current midwife; end dates unavailable.",
 
-      bns_requires_active_assignment_by_current_midwife: true,
+      bns_requires_verified_assignment_by_current_midwife: true,
       bns_report_barangay_must_match_assigned_area: true,
-      bhw_requires_active_assignment_by_current_midwife: true,
-      bhw_area_ids_checked_against_active_assignments: true,
+      bhw_requires_verified_assignment_by_current_midwife: true,
+      bhw_all_area_ids_checked_against_verified_assignments: true,
 
       deduplicated_by_source_report_id: true,
     },
@@ -1002,6 +1045,7 @@ export default function MidwifeNurseFhsisReport() {
       barangay_id: report.barangay_id,
       barangay_name: report.barangayName,
       source_name: report.sourceName,
+      source_retired: report.sourceRetired,
       status: report.status,
       report_month: report.report_month,
       report_year: report.report_year,
@@ -1013,6 +1057,8 @@ export default function MidwifeNurseFhsisReport() {
       source_type: "bhw_monthly_reports",
       source_report_id: report.id,
       bhw_id: report.bhw_id,
+      source_name: report.sourceName,
+      source_retired: report.sourceRetired,
       barangay_name: report.barangayName,
       covered_area_ids: report.coveredAreaIds,
       status: report.status,
@@ -1028,6 +1074,12 @@ export default function MidwifeNurseFhsisReport() {
     setError("");
     setNotice("");
 
+    if (coverageWarnings.length || loading) {
+      setError(
+        "Refresh and resolve unverified source coverage before submitting.",
+      );
+      return;
+    }
     if (nurses.length === 0) {
       setError("No active nurse is assigned to your district.");
       return;
@@ -1061,7 +1113,7 @@ export default function MidwifeNurseFhsisReport() {
 
     if (alreadySubmitted) {
       setError(
-        `This report has already been ${alreadySubmitted.status} for the selected nurse.`,
+        `This report has already been ${alreadySubmitted.status} for this reporting period.`,
       );
       return;
     }
@@ -1078,7 +1130,7 @@ export default function MidwifeNurseFhsisReport() {
       // Verify the current midwife and district against the database.
       const { data: midwifeCheck, error: midwifeError } = await supabase
         .from("users")
-        .select("id, role, district_id, is_active")
+        .select("id, role, district_id, is_active, is_retired")
         .eq("id", currentUser.id)
         .maybeSingle();
 
@@ -1087,7 +1139,8 @@ export default function MidwifeNurseFhsisReport() {
       if (
         !midwifeCheck ||
         midwifeCheck.role !== "midwife" ||
-        midwifeCheck.is_active === false ||
+        midwifeCheck.is_active !== true ||
+        midwifeCheck.is_retired !== false ||
         String(midwifeCheck.district_id) !== String(districtId)
       ) {
         throw new Error(
@@ -1097,7 +1150,7 @@ export default function MidwifeNurseFhsisReport() {
 
       const { data: nurseCheck, error: nurseError } = await supabase
         .from("users")
-        .select("id, role, district_id, is_active")
+        .select("id, role, district_id, is_active, is_retired")
         .eq("id", selectedNurse.id)
         .maybeSingle();
 
@@ -1107,6 +1160,7 @@ export default function MidwifeNurseFhsisReport() {
         !nurseCheck ||
         nurseCheck.role !== "nurse" ||
         nurseCheck.is_active !== true ||
+        nurseCheck.is_retired !== false ||
         String(nurseCheck.district_id) !== String(districtId)
       ) {
         throw new Error(
@@ -1122,8 +1176,7 @@ export default function MidwifeNurseFhsisReport() {
         .eq("reporting_year", year)
         .eq("district_id", districtId)
         .eq("midwife_id", currentUser.id)
-        .eq("nurse_id", selectedNurse.id)
-        .in("status", ["submitted", "reviewed"])
+        .not("status", "in", "(draft,returned)")
         .limit(1);
 
       if (duplicateError) throw duplicateError;
@@ -1140,7 +1193,9 @@ export default function MidwifeNurseFhsisReport() {
       if (bnsIds.length) {
         const { data, error: checkError } = await supabase
           .from("bns_child_monthly_reports")
-          .select("id, bns_id, status, report_month, report_year, barangay_id")
+          .select(
+            "id, bns_id, status, report_month, report_year, barangay_id, report_data, reviewed_by",
+          )
           .in("id", bnsIds);
 
         if (checkError) throw checkError;
@@ -1172,7 +1227,10 @@ export default function MidwifeNurseFhsisReport() {
           if (
             !original ||
             String(original.bns_id) !== String(row.bns_id) ||
-            String(original.barangay_id) !== String(row.barangay_id)
+            String(original.barangay_id) !== String(row.barangay_id) ||
+            String(original.reviewed_by) !== String(row.reviewed_by) ||
+            JSON.stringify(original.report_data) !==
+              JSON.stringify(row.report_data)
           ) {
             throw new Error(
               "A BNS report assignment changed. Refresh before submitting.",
@@ -1187,7 +1245,7 @@ export default function MidwifeNurseFhsisReport() {
       if (bhwIds.length) {
         const { data, error: checkError } = await supabase
           .from("bhw_monthly_reports")
-          .select("id, bhw_id, status, month, year, report_data")
+          .select("id, bhw_id, status, month, year, report_data, reviewed_by")
           .in("id", bhwIds);
 
         if (checkError) throw checkError;
@@ -1216,7 +1274,11 @@ export default function MidwifeNurseFhsisReport() {
         for (const row of valid.values()) {
           const original = expected.get(String(row.id));
 
-          if (!original || String(original.bhw_id) !== String(row.bhw_id)) {
+          if (
+            !original ||
+            String(original.bhw_id) !== String(row.bhw_id) ||
+            String(original.reviewed_by) !== String(row.reviewed_by)
+          ) {
             throw new Error(
               "A BHW report's worker assignment changed. Refresh before submitting.",
             );
@@ -1233,7 +1295,7 @@ export default function MidwifeNurseFhsisReport() {
 
           if (
             Array.isArray(savedAreaIds) &&
-            !savedAreaIds.some((id) =>
+            !savedAreaIds.every((id) =>
               (original.coveredAreaIds || []).some(
                 (coveredId) => String(coveredId) === String(id),
               ),
@@ -1385,6 +1447,10 @@ export default function MidwifeNurseFhsisReport() {
         },
         bnsCount: bnsReports.length,
         bhwCount: bhwReports.length,
+        reportLabel: "Current consolidation preview (not a saved submission)",
+        retiredBnsCount: bnsReports.filter((r) => r.sourceRetired).length,
+        retiredBhwCount: bhwReports.filter((r) => r.sourceRetired).length,
+        coverageWarningCount: coverageWarnings.length,
       });
       await writeFhsisAudit(
         currentUser,
@@ -1415,6 +1481,28 @@ export default function MidwifeNurseFhsisReport() {
       setError(err?.message || "Unable to download FHSIS PDF.");
     } finally {
       setDownloadingPdf(false);
+    }
+  };
+
+  const downloadSavedReport = async (report) => {
+    try {
+      const d = report.report_data;
+      if (!d?.bns_child_indicators || !d?.bhw_maternal_community_indicators)
+        throw new Error("Saved report totals are unavailable.");
+      await downloadMidwifeNurseFhsisPdf({
+        month: report.reporting_month,
+        year: report.reporting_year,
+        districtName: d.district?.name || district?.name,
+        midwifeName: d.prepared_by?.name,
+        nurseName: d.submitted_to?.name,
+        bnsTotals: d.bns_child_indicators,
+        bhwTotals: d.bhw_maternal_community_indicators,
+        bnsCount: d.source_counts?.bns_child_monthly_reports,
+        bhwCount: d.source_counts?.bhw_monthly_reports,
+        reportLabel: `Saved report #${report.id} (${report.status})`,
+      });
+    } catch (err) {
+      setError(err.message || "Saved PDF download failed.");
     }
   };
 
@@ -1618,7 +1706,7 @@ export default function MidwifeNurseFhsisReport() {
               ) : (
                 <Download size={16} />
               )}
-              {downloadingPdf ? "Generating PDF..." : "Download PDF"}
+              {downloadingPdf ? "Generating PDF..." : "Download preview PDF"}
             </button>
             <button
               type="button"
@@ -1639,6 +1727,20 @@ export default function MidwifeNurseFhsisReport() {
           </div>
         )}
 
+        {coverageWarnings.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <strong>
+              Source coverage requires verification. Submission blocked.
+            </strong>
+            {coverageWarnings.map((warning, i) => (
+              <p key={i}>{warning}</p>
+            ))}
+            <p>
+              Ask the CHO or IT administrator to reconcile historical assignment
+              evidence.
+            </p>
+          </div>
+        )}
         {notice && (
           <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
             <CheckCircle2 size={19} className="mt-0.5 shrink-0" />
@@ -1836,7 +1938,7 @@ export default function MidwifeNurseFhsisReport() {
                   {alreadySubmitted && (
                     <p className="mt-2 text-sm font-medium text-amber-800">
                       This report has already been {alreadySubmitted.status} to
-                      this nurse.
+                      a nurse for this reporting period.
                     </p>
                   )}
 
@@ -1856,7 +1958,8 @@ export default function MidwifeNurseFhsisReport() {
                     loading ||
                     !selectedNurse ||
                     !hasSourceReports ||
-                    Boolean(alreadySubmitted)
+                    Boolean(alreadySubmitted) ||
+                    coverageWarnings.length > 0
                   }
                   className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
@@ -1892,6 +1995,13 @@ export default function MidwifeNurseFhsisReport() {
                       <div>
                         <p className="font-medium text-slate-800">
                           {report.report_title}
+                          <button
+                            type="button"
+                            className="ml-2 text-xs text-emerald-700 underline"
+                            onClick={() => downloadSavedReport(report)}
+                          >
+                            Download saved PDF
+                          </button>
                         </p>
                         <p className="mt-1 text-xs text-slate-500">
                           Report ID: {report.id}

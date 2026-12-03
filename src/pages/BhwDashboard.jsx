@@ -181,6 +181,66 @@ const getReportDate = (report) => {
   });
 };
 
+async function verifyDashboardAccount(userId) {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, role, is_active, is_retired")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    data?.role !== "bhw" ||
+    data.is_active !== true ||
+    data.is_retired !== false
+  )
+    throw new Error(
+      "Your account is inactive, retired or unavailable. Please contact your administrator.",
+    );
+}
+
+async function verifyReminderTarget(userId, recordId) {
+  await verifyDashboardAccount(userId);
+  const { data: record, error } = await supabase
+    .from("pregnant_women")
+    .select("resident_id ,is_archived,status,date_of_delivery")
+    .eq("id", recordId)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !record ||
+    record.is_archived !== false ||
+    record.date_of_delivery ||
+    !["active", "for_review", "high_risk", "referred"].includes(record.status)
+  )
+    throw new Error("Patient is archived or unavailable for reminders.");
+  const { data: resident, error: residentError } = await supabase
+    .from("residents")
+    .select("household_id,is_archived")
+    .eq("id", record.resident_id)
+    .maybeSingle();
+  if (residentError) throw residentError;
+  if (resident?.is_archived !== false)
+    throw new Error("Resident is archived or unavailable.");
+  const { data: household, error: householdError } = await supabase
+    .from("households")
+    .select("local_area_id,is_archived")
+    .eq("id", resident.household_id)
+    .maybeSingle();
+  if (householdError) throw householdError;
+  if (household?.is_archived !== false)
+    throw new Error("Household is archived or unavailable.");
+  const { data: assignments, error: assignmentError } = await supabase
+    .from("worker_area_assignments")
+    .select("id")
+    .eq("worker_id", userId)
+    .eq("local_area_id", household.local_area_id)
+    .eq("is_active", true)
+    .limit(1);
+  if (assignmentError) throw assignmentError;
+  if (!assignments?.length)
+    throw new Error("Patient is outside your current assigned areas.");
+}
+
 export default function BhwDashboard() {
   const navigate = useNavigate();
 
@@ -278,6 +338,15 @@ export default function BhwDashboard() {
     if (
       !smsTarget ||
       smsTarget.status !== "missed" ||
+      loading ||
+      refreshing ||
+      error ||
+      !missedAncVisits.some(
+        (v) =>
+          v.pregnancyId === smsTarget.pregnancyId &&
+          v.ancVisitId === smsTarget.ancVisitId &&
+          v.nextVisitDate === smsTarget.nextVisitDate,
+      ) ||
       smsLock.current ||
       !recipientConfirmed ||
       smsLoading ||
@@ -293,6 +362,7 @@ export default function BhwDashboard() {
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token)
         throw new Error("Your SMS session is missing. Please log in again.");
+      await verifyReminderTarget(user?.id, smsTarget.pregnancyId);
       const { data, error: requestError } = await supabase.functions.invoke(
         "send-missed-anc-sms-manual",
         {
@@ -335,6 +405,10 @@ export default function BhwDashboard() {
       setSmsSending(false);
     }
   }, [
+    user?.id,
+    loading,
+    refreshing,
+    error,
     smsTarget,
     recipientConfirmed,
     smsLoading,
@@ -365,6 +439,7 @@ export default function BhwDashboard() {
       setSmsTarget(null);
 
       try {
+        await verifyDashboardAccount(currentUser.id);
         // 1. Load active area assignments.
         const { data: assignments, error: assignmentsError } = await supabase
           .from("worker_area_assignments")
@@ -430,7 +505,8 @@ export default function BhwDashboard() {
               )
             `,
             )
-            .in("local_area_id", areaIds);
+            .in("local_area_id", areaIds)
+            .eq("is_archived", false);
 
           if (householdsError) throw householdsError;
 
@@ -472,7 +548,8 @@ export default function BhwDashboard() {
               )
             `,
             )
-            .in("household_id", householdIds);
+            .in("household_id", householdIds)
+            .eq("is_archived", false);
 
           if (residentsError) throw residentsError;
 
@@ -490,6 +567,7 @@ export default function BhwDashboard() {
               .from("pregnant_women")
               .select("id, resident_id, status, date_of_delivery")
               .in("resident_id", femaleResidentIds)
+              .eq("is_archived", false)
               .order("created_at", { ascending: false });
 
           if (pregnanciesError) throw pregnanciesError;
@@ -522,8 +600,8 @@ export default function BhwDashboard() {
             `,
             )
             .in("pregnant_woman_id", pregnancyIds)
-            .not("next_visit_date", "is", null)
-            .order("visit_date", { ascending: false });
+            .order("visit_date", { ascending: false })
+            .order("id", { ascending: false });
 
           if (homeVisitsError) throw homeVisitsError;
 
@@ -697,6 +775,16 @@ export default function BhwDashboard() {
           }
         }
       } catch (err) {
+        setAssignedAreas([]);
+        setHouseholds([]);
+        setResidents([]);
+        setSmsTarget(null);
+        setAncAppointments([]);
+        setMissedHomeVisits([]);
+        setScheduledHomeVisits([]);
+        setRecentReports([]);
+        setReportCount(0);
+        setSmsLogs([]);
         console.error("Error loading BHW dashboard:", err);
         setError(getErrorMessage(err));
       } finally {

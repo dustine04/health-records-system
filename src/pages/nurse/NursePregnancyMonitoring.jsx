@@ -43,6 +43,55 @@ import {
    HELPERS
 ========================================================= */
 
+const monitorable = (p) => Boolean(p?.id) && p.is_archived === false;
+const visiblePregnancies = (rows) => (rows || []).filter(monitorable);
+
+async function verifyNurseAccess(user) {
+  const { data: account, error } = await supabase
+    .from("users")
+    .select("id")
+    .eq("id", user.id)
+    .eq("role", "nurse")
+    .eq("district_id", user.district_id)
+    .eq("is_active", true)
+    .eq("is_retired", false)
+    .maybeSingle();
+  if (error) throw error;
+  if (!account)
+    throw new Error("Nurse account is inactive, retired or unavailable.");
+  const { data, error: accessError } = await supabase
+    .from("pregnancy_monitoring_access")
+    .select("id")
+    .eq("nurse_id", user.id)
+    .eq("district_id", user.district_id)
+    .eq("is_active", true)
+    .limit(1);
+  if (accessError) throw accessError;
+  if (!data?.length)
+    throw new Error("Midwife authorization is no longer active.");
+}
+
+async function verifyPregnancy(user, id) {
+  await verifyNurseAccess(user);
+  const { data, error } = await supabase
+    .from("pregnant_women")
+    .select(
+      "id,is_archived,residents!inner(households!inner(local_areas!inner(barangays!inner(district_id))))",
+    )
+    .eq("id", id)
+    .eq("is_archived", false)
+    .eq(
+      "residents.households.local_areas.barangays.district_id",
+      user.district_id,
+    )
+    .maybeSingle();
+  if (error) throw error;
+  if (!monitorable(data))
+    throw new Error(
+      "Pregnancy is archived or outside your authorized district.",
+    );
+}
+
 const today = () =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Manila",
@@ -756,6 +805,9 @@ export default function NursePregnancyMonitoring() {
     setAuthorizedThisSession(false);
     setNurseAccessError("");
     setPregnancies([]);
+    setAncModal(false);
+    setReferralModal(false);
+    setOutcomeModal(false);
     setSelectedPregnancy(null);
 
     try {
@@ -767,6 +819,7 @@ export default function NursePregnancyMonitoring() {
         return;
       }
 
+      await verifyNurseAccess(user);
       const { data, error } = await supabase
         .from("pregnancy_monitoring_access")
         .select("id")
@@ -843,24 +896,27 @@ export default function NursePregnancyMonitoring() {
 
       if (!navigator.onLine) {
         const cached = await readPregnancyCache(user, "directory");
-        setPregnancies(cached?.data || []);
+        setPregnancies(visiblePregnancies(cached?.data));
         setOfflineNotice(
           cached
-            ? "Showing previously cached pregnancy records."
+            ? "Showing last verified non-archived records. Archive status may change while offline."
             : "No cached pregnancy records. Open this page online first.",
         );
         return;
       }
 
+      await verifyNurseAccess(user);
       const { data: pregnancyData, error: pregnancyError } = await supabase
         .from("pregnant_women")
         .select("*")
+        .eq("is_archived", false)
         .order("created_at", { ascending: false });
 
       if (pregnancyError) throw pregnancyError;
 
       if (!pregnancyData?.length) {
         setPregnancies([]);
+        await writePregnancyCache(user, "directory", []);
         return;
       }
 
@@ -872,6 +928,7 @@ export default function NursePregnancyMonitoring() {
 
       if (!residentIds.length) {
         setPregnancies([]);
+        await writePregnancyCache(user, "directory", []);
         return;
       }
 
@@ -977,19 +1034,15 @@ export default function NursePregnancyMonitoring() {
         })(),
       }));
 
+      combined = visiblePregnancies(combined);
       setPregnancies(combined);
       await writePregnancyCache(user, "directory", combined);
       setOfflineNotice("");
     } catch (error) {
       console.error("Error loading pregnancies:", error);
-      const cached = await readPregnancyCache(user, "directory").catch(
-        () => null,
-      );
-      setPregnancies(cached?.data || []);
+      setPregnancies([]);
       setOfflineNotice(
-        cached
-          ? "Unable to refresh. Showing cached records."
-          : "Unable to refresh pregnancy records.",
+        "Unable to verify current records. Refresh online before monitoring.",
       );
     } finally {
       setLoading(false);
@@ -1164,6 +1217,9 @@ export default function NursePregnancyMonitoring() {
     }
 
     try {
+      if (!monitorable(pregnancy))
+        throw new Error("Archived pregnancy cannot be monitored.");
+      if (navigator.onLine) await verifyPregnancy(user, pregnancy.id);
       ++draftRevision.current;
       setDraftSession(null);
       setDraftStatus("");
@@ -1267,6 +1323,7 @@ export default function NursePregnancyMonitoring() {
   };
 
   const openEditAnc = async (visit) => {
+    if (!monitorable(selectedPregnancy)) return;
     if (!hasNurseAuthorization) {
       alert(
         "You are not authorized by a Midwife to monitor pregnancy records.",
@@ -1350,7 +1407,7 @@ export default function NursePregnancyMonitoring() {
       );
       return;
     }
-    if (!selectedPregnancy || !editingAnc) return;
+    if (!monitorable(selectedPregnancy) || !editingAnc) return;
     if (
       ancForm.next_visit_date &&
       ancForm.next_visit_date <= editingAnc.visit_date
@@ -1360,6 +1417,7 @@ export default function NursePregnancyMonitoring() {
     }
 
     try {
+      if (navigator.onLine) await verifyPregnancy(user, selectedPregnancy.id);
       setSaving(true);
 
       const payload = {
@@ -1486,6 +1544,7 @@ export default function NursePregnancyMonitoring() {
   ========================================================= */
 
   const openReferral = async (referral) => {
+    if (!hasNurseAuthorization || !monitorable(selectedPregnancy)) return;
     setSelectedReferral(referral);
     const initial = {
       status: referral.status || "pending",
@@ -1514,9 +1573,10 @@ export default function NursePregnancyMonitoring() {
       );
       return;
     }
-    if (!selectedReferral) return;
+    if (!monitorable(selectedPregnancy) || !selectedReferral) return;
 
     try {
+      if (navigator.onLine) await verifyPregnancy(user, selectedPregnancy.id);
       setSaving(true);
 
       if (!navigator.onLine) {
@@ -1606,7 +1666,7 @@ export default function NursePregnancyMonitoring() {
     }
 
     event.preventDefault();
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
 
     if (
       pregnancyClosed(outcomeForm) &&
@@ -1616,6 +1676,7 @@ export default function NursePregnancyMonitoring() {
       return;
     }
     try {
+      if (navigator.onLine) await verifyPregnancy(user, selectedPregnancy.id);
       setSaving(true);
 
       if (!navigator.onLine) {
@@ -1666,7 +1727,10 @@ export default function NursePregnancyMonitoring() {
           facility_name: outcomeForm.facility_name || null,
           attended_by: outcomeForm.attended_by || null,
         })
-        .eq("id", selectedPregnancy.id);
+        .eq("id", selectedPregnancy.id)
+        .eq("is_archived", false)
+        .select("id")
+        .single();
 
       if (error) throw error;
       recordAudit(
@@ -1712,9 +1776,10 @@ export default function NursePregnancyMonitoring() {
       );
       return;
     }
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
 
     try {
+      if (navigator.onLine) await verifyPregnancy(user, selectedPregnancy.id);
       if (!navigator.onLine) {
         await queuePregnancyUpdate(
           user,
@@ -1744,7 +1809,10 @@ export default function NursePregnancyMonitoring() {
       const { error } = await supabase
         .from("pregnant_women")
         .update({ status })
-        .eq("id", selectedPregnancy.id);
+        .eq("id", selectedPregnancy.id)
+        .eq("is_archived", false)
+        .select("id")
+        .single();
 
       if (error) throw error;
       recordAudit(
@@ -1781,6 +1849,36 @@ export default function NursePregnancyMonitoring() {
     if (!navigator.onLine || !user?.id || syncing) return;
     setSyncing(true);
     try {
+      await verifyNurseAccess(user);
+      for (const action of await getPendingPregnancyActions(user)) {
+        const table = action.table;
+        const rowId = action.rowId ?? action.recordId ?? action.entityId;
+        if (
+          !rowId ||
+          ![
+            "pregnant_women",
+            "pregnant_woman_visits",
+            "pregnancy_referrals",
+          ].includes(table)
+        ) {
+          throw new Error(
+            "Pending change cannot be verified. Contact IT; changes are retained.",
+          );
+        }
+        let pregnancyId = rowId;
+        if (table !== "pregnant_women") {
+          const { data, error } = await supabase
+            .from(table)
+            .select("pregnant_woman_id")
+            .eq("id", rowId)
+            .maybeSingle();
+          if (error) throw error;
+          pregnancyId = data?.pregnant_woman_id;
+        }
+        if (!pregnancyId)
+          throw new Error("Pending record is unavailable; contact IT.");
+        await verifyPregnancy(user, pregnancyId);
+      }
       const count = await syncPregnancyActions(user);
       recordAudit("nurse_pregnancy_offline_sync_completed", "success", null, {
         synced_changes: count,
@@ -1789,7 +1887,6 @@ export default function NursePregnancyMonitoring() {
       await refreshPendingOffline();
       if (hasNurseAuthorization) {
         await loadPregnancies(true);
-        if (selectedPregnancy) await openPregnancy(selectedPregnancy);
       }
       setOfflineNotice(`${count} change(s) synchronized.`);
     } catch (error) {
@@ -1808,6 +1905,7 @@ export default function NursePregnancyMonitoring() {
     refreshPendingOffline();
     const onOnline = () => {
       setOnline(true);
+      void checkNurseAuthorization();
       void flushNurseAudit(user);
       setOfflineNotice(
         "Connection restored. Use Sync Now to submit pending changes.",
@@ -1826,6 +1924,42 @@ export default function NursePregnancyMonitoring() {
       window.removeEventListener("offline", onOffline);
     };
   }, [user, authorizedThisSession]);
+
+  useEffect(() => {
+    if (!selectedPregnancy || loading) return;
+    if (
+      hasNurseAuthorization &&
+      pregnancies.some(
+        (p) => monitorable(p) && String(p.id) === String(selectedPregnancy.id),
+      )
+    )
+      return;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (draftSession) {
+      const values =
+        draftSession.kind === "anc"
+          ? ancForm
+          : draftSession.kind === "referral"
+            ? { status: referralStatus, notes: referralNotes }
+            : outcomeForm;
+      void saveNursePregnancyDraft(
+        user,
+        draftSession.kind,
+        draftSession.pregnancyId,
+        draftSession.recordId,
+        values,
+      ).catch((error) => console.error("Draft preservation failed", error));
+    }
+    ++draftRevision.current;
+    setDraftSession(null);
+    setAncModal(false);
+    setReferralModal(false);
+    setOutcomeModal(false);
+    setSelectedPregnancy(null);
+    setHomeVisits([]);
+    setAncVisits([]);
+    setReferrals([]);
+  }, [pregnancies, loading, hasNurseAuthorization, selectedPregnancy]);
 
   /* =========================================================
      RENDER
@@ -2677,7 +2811,7 @@ export default function NursePregnancyMonitoring() {
       )}
 
       {/* ANC MODAL */}
-      {hasNurseAuthorization && ancModal && (
+      {hasNurseAuthorization && monitorable(selectedPregnancy) && ancModal && (
         <Modal
           title={
             editingAnc
@@ -2933,184 +3067,194 @@ export default function NursePregnancyMonitoring() {
       )}
 
       {/* REFERRAL MODAL */}
-      {referralModal && selectedReferral && (
-        <Modal
-          title="Review Pregnancy Referral"
-          onClose={() =>
-            closeDraftForm(
-              "referral",
-              { status: referralStatus, notes: referralNotes },
-              () => setReferralModal(false),
-            )
-          }
-        >
-          <form onSubmit={saveReferralReview} className="space-y-5">
-            <div className="rounded-lg bg-gray-50 p-4">
-              <p className="text-xs text-gray-500">Referral Reason</p>
-              <p className="mt-1 font-semibold text-gray-800">
-                {selectedReferral.reason}
-              </p>
-              <div className="mt-3 grid grid-cols-2 gap-4">
-                <InfoItem label="Urgency" value={selectedReferral.urgency} />
-                <InfoItem
-                  label="Referral Date"
-                  value={formatDate(selectedReferral.referral_date)}
+      {hasNurseAuthorization &&
+        monitorable(selectedPregnancy) &&
+        referralModal &&
+        selectedReferral && (
+          <Modal
+            title="Review Pregnancy Referral"
+            onClose={() =>
+              closeDraftForm(
+                "referral",
+                { status: referralStatus, notes: referralNotes },
+                () => setReferralModal(false),
+              )
+            }
+          >
+            <form onSubmit={saveReferralReview} className="space-y-5">
+              <div className="rounded-lg bg-gray-50 p-4">
+                <p className="text-xs text-gray-500">Referral Reason</p>
+                <p className="mt-1 font-semibold text-gray-800">
+                  {selectedReferral.reason}
+                </p>
+                <div className="mt-3 grid grid-cols-2 gap-4">
+                  <InfoItem label="Urgency" value={selectedReferral.urgency} />
+                  <InfoItem
+                    label="Referral Date"
+                    value={formatDate(selectedReferral.referral_date)}
+                  />
+                </div>
+                {selectedReferral.notes && (
+                  <div className="mt-3">
+                    <p className="text-xs text-gray-500">BHW Notes</p>
+                    <p className="mt-1 text-sm text-gray-700">
+                      {selectedReferral.notes}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Referral Status
+                </label>
+                <select
+                  value={referralStatus}
+                  onChange={(e) => setReferralStatus(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                >
+                  <option value="pending">Pending</option>
+                  <option value="reviewed">Reviewed</option>
+                  <option value="action_taken">Action Taken</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Clinical Review Notes
+                </label>
+                <textarea
+                  rows={5}
+                  value={referralNotes}
+                  onChange={(e) => setReferralNotes(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                  placeholder="Enter assessment, action taken, or follow-up notes..."
                 />
               </div>
-              {selectedReferral.notes && (
-                <div className="mt-3">
-                  <p className="text-xs text-gray-500">BHW Notes</p>
-                  <p className="mt-1 text-sm text-gray-700">
-                    {selectedReferral.notes}
-                  </p>
-                </div>
-              )}
-            </div>
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Referral Status
-              </label>
-              <select
-                value={referralStatus}
-                onChange={(e) => setReferralStatus(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
-              >
-                <option value="pending">Pending</option>
-                <option value="reviewed">Reviewed</option>
-                <option value="action_taken">Action Taken</option>
-                <option value="closed">Closed</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Clinical Review Notes
-              </label>
-              <textarea
-                rows={5}
-                value={referralNotes}
-                onChange={(e) => setReferralNotes(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
-                placeholder="Enter assessment, action taken, or follow-up notes..."
-              />
-            </div>
-
-            <div className="flex justify-end gap-3 border-t pt-4">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                <Save size={16} /> {saving ? "Saving..." : "Save Review"}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
+              <div className="flex justify-end gap-3 border-t pt-4">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  <Save size={16} /> {saving ? "Saving..." : "Save Review"}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
 
       {/* OUTCOME MODAL */}
-      {hasNurseAuthorization && outcomeModal && (
-        <Modal
-          title="Pregnancy Outcome"
-          onClose={() =>
-            closeDraftForm("outcome", outcomeForm, () => setOutcomeModal(false))
-          }
-        >
-          <form onSubmit={saveOutcome} className="space-y-5">
-            <p role="status" className="text-xs text-blue-700">
-              {draftStatus}
-            </p>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Pregnancy Status
-              </label>
-              <select
-                value={outcomeForm.status}
-                onChange={(e) =>
-                  setOutcomeForm((prev) => ({
-                    ...prev,
-                    status: e.target.value,
-                  }))
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
-              >
-                {statusOptions.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
+      {hasNurseAuthorization &&
+        monitorable(selectedPregnancy) &&
+        outcomeModal && (
+          <Modal
+            title="Pregnancy Outcome"
+            onClose={() =>
+              closeDraftForm("outcome", outcomeForm, () =>
+                setOutcomeModal(false),
+              )
+            }
+          >
+            <form onSubmit={saveOutcome} className="space-y-5">
+              <p role="status" className="text-xs text-blue-700">
+                {draftStatus}
+              </p>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Pregnancy Status
+                </label>
+                <select
+                  value={outcomeForm.status}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      status: e.target.value,
+                    }))
+                  }
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                >
+                  {statusOptions.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <FormInput
-                label="Pregnancy Outcome"
-                value={outcomeForm.pregnancy_outcome}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({
-                    ...prev,
-                    pregnancy_outcome: value,
-                  }))
-                }
-                placeholder="e.g. Live Birth, Miscarriage..."
-              />
-              <FormInput
-                label="Birth Status"
-                value={outcomeForm.birth_status}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({ ...prev, birth_status: value }))
-                }
-              />
-              <FormInput
-                label="Date of Delivery"
-                type="date"
-                value={outcomeForm.date_of_delivery}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({
-                    ...prev,
-                    date_of_delivery: value,
-                  }))
-                }
-              />
-              <FormInput
-                label="Place of Delivery"
-                value={outcomeForm.place_of_delivery}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({
-                    ...prev,
-                    place_of_delivery: value,
-                  }))
-                }
-              />
-              <FormInput
-                label="Facility Name"
-                value={outcomeForm.facility_name}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({ ...prev, facility_name: value }))
-                }
-              />
-              <FormInput
-                label="Attended By"
-                value={outcomeForm.attended_by}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({ ...prev, attended_by: value }))
-                }
-              />
-            </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormInput
+                  label="Pregnancy Outcome"
+                  value={outcomeForm.pregnancy_outcome}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      pregnancy_outcome: value,
+                    }))
+                  }
+                  placeholder="e.g. Live Birth, Miscarriage..."
+                />
+                <FormInput
+                  label="Birth Status"
+                  value={outcomeForm.birth_status}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({ ...prev, birth_status: value }))
+                  }
+                />
+                <FormInput
+                  label="Date of Delivery"
+                  type="date"
+                  value={outcomeForm.date_of_delivery}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      date_of_delivery: value,
+                    }))
+                  }
+                />
+                <FormInput
+                  label="Place of Delivery"
+                  value={outcomeForm.place_of_delivery}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      place_of_delivery: value,
+                    }))
+                  }
+                />
+                <FormInput
+                  label="Facility Name"
+                  value={outcomeForm.facility_name}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      facility_name: value,
+                    }))
+                  }
+                />
+                <FormInput
+                  label="Attended By"
+                  value={outcomeForm.attended_by}
+                  onChange={(value) =>
+                    setOutcomeForm((prev) => ({ ...prev, attended_by: value }))
+                  }
+                />
+              </div>
 
-            <div className="flex justify-end gap-3 border-t pt-4">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                <Save size={16} /> {saving ? "Saving..." : "Save Outcome"}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
+              <div className="flex justify-end gap-3 border-t pt-4">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  <Save size={16} /> {saving ? "Saving..." : "Save Outcome"}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
 
       {pendingModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">

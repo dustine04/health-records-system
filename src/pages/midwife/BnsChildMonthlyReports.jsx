@@ -357,296 +357,6 @@ export default function BnsChildMonthlyReports() {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState("");
 
-  // Load the current month's monitoring records when a report is opened.
-  // The BNS may have entered monitoring records after the monthly report was
-  // first submitted, so the saved JSON snapshot alone may be out of date.
-  const [liveMonitoring, setLiveMonitoring] = useState(null);
-  const [liveMonitoringLoading, setLiveMonitoringLoading] = useState(false);
-  const [liveMonitoringError, setLiveMonitoringError] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadLiveMonitoring() {
-      if (
-        !selectedReport?.bns_id ||
-        !selectedReport?.report_month ||
-        !selectedReport?.report_year
-      ) {
-        setLiveMonitoring(null);
-        setLiveMonitoringError("");
-        return;
-      }
-
-      setLiveMonitoring(null);
-      setLiveMonitoringError("");
-      setLiveMonitoringLoading(true);
-
-      try {
-        const bnsId = selectedReport.bns_id;
-        const reportMonth = Number(selectedReport.report_month);
-        const reportYear = Number(selectedReport.report_year);
-        const startDate = `${reportYear}-${String(reportMonth).padStart(2, "0")}-01`;
-        const endDate = new Date(reportYear, reportMonth, 0)
-          .toISOString()
-          .slice(0, 10);
-
-        const { data: assignments, error: assignmentError } = await supabase
-          .from("worker_area_assignments")
-          .select(
-            "worker_id, local_area_id, local_areas(id, name, type, barangay_id)",
-          )
-          .eq("worker_id", bnsId)
-          .eq("is_active", true);
-        if (assignmentError) throw assignmentError;
-
-        const areaIds = [
-          ...new Set(
-            (assignments || [])
-              .filter((item) => {
-                const area = item.local_areas;
-                return (
-                  area?.id &&
-                  String(area.barangay_id) ===
-                    String(selectedReport.barangay_id)
-                );
-              })
-              .map((item) => item.local_area_id)
-              .filter(Boolean),
-          ),
-        ];
-
-        if (areaIds.length === 0) {
-          if (!cancelled)
-            setLiveMonitoring({
-              reportId: selectedReport.id,
-              data: {
-                newborn: [],
-                growth: [],
-                immunization: [],
-                feeding: [],
-                micronutrients: [],
-                deworming: [],
-                followups: [],
-              },
-            });
-          return;
-        }
-
-        const { data: households, error: householdError } = await supabase
-          .from("households")
-          .select("id, local_area_id")
-          .in("local_area_id", areaIds);
-        if (householdError) throw householdError;
-
-        const householdIds = [
-          ...new Set((households || []).map((item) => item.id).filter(Boolean)),
-        ];
-        if (householdIds.length === 0) {
-          if (!cancelled)
-            setLiveMonitoring({
-              reportId: selectedReport.id,
-              data: {
-                newborn: [],
-                growth: [],
-                immunization: [],
-                feeding: [],
-                micronutrients: [],
-                deworming: [],
-                followups: [],
-              },
-            });
-          return;
-        }
-
-        const { data: residents, error: residentError } = await supabase
-          .from("residents")
-          .select(
-            "id, first_name, middle_name, last_name, household_id, birth_date",
-          )
-          .in("household_id", householdIds);
-        if (residentError) throw residentError;
-
-        const residentById = new Map(
-          (residents || []).map((resident) => [String(resident.id), resident]),
-        );
-        const residentIds = [...residentById.keys()];
-        if (residentIds.length === 0) {
-          if (!cancelled)
-            setLiveMonitoring({
-              reportId: selectedReport.id,
-              data: {
-                newborn: [],
-                growth: [],
-                immunization: [],
-                feeding: [],
-                micronutrients: [],
-                deworming: [],
-                followups: [],
-              },
-            });
-          return;
-        }
-
-        const { data: childRecords, error: childRecordError } = await supabase
-          .from("child_health_records")
-          .select("id, resident_id")
-          .in("resident_id", residentIds);
-        if (childRecordError) throw childRecordError;
-
-        const healthRecordIds = [
-          ...new Set(
-            (childRecords || []).map((item) => item.id).filter(Boolean),
-          ),
-        ];
-        const childByHealthRecordId = new Map();
-        (childRecords || []).forEach((record) => {
-          const resident = residentById.get(String(record.resident_id));
-          if (resident) childByHealthRecordId.set(String(record.id), resident);
-        });
-
-        const empty = {
-          newborn: [],
-          growth: [],
-          immunization: [],
-          feeding: [],
-          micronutrients: [],
-          deworming: [],
-          followups: [],
-        };
-        if (healthRecordIds.length === 0) {
-          if (!cancelled)
-            setLiveMonitoring({ reportId: selectedReport.id, data: empty });
-          return;
-        }
-
-        const results = await Promise.all([
-          supabase
-            .from("child_newborn_tracking")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds),
-          supabase
-            .from("child_monitoring")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("monitoring_date", startDate)
-            .lte("monitoring_date", endDate)
-            .order("monitoring_date", { ascending: false }),
-          supabase
-            .from("child_immunization")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("vaccination_date", startDate)
-            .lte("vaccination_date", endDate)
-            .order("vaccination_date", { ascending: false }),
-          supabase
-            .from("child_feeding")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("record_date", startDate)
-            .lte("record_date", endDate)
-            .order("record_date", { ascending: false }),
-          supabase
-            .from("child_micronutrients")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("supplementation_date", startDate)
-            .lte("supplementation_date", endDate)
-            .order("supplementation_date", { ascending: false }),
-          supabase
-            .from("child_deworming")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("deworming_date", startDate)
-            .lte("deworming_date", endDate)
-            .order("deworming_date", { ascending: false }),
-          supabase
-            .from("child_followups")
-            .select("*")
-            .in("child_health_record_id", healthRecordIds)
-            .gte("followup_date", startDate)
-            .lte("followup_date", endDate)
-            .order("followup_date", { ascending: false }),
-        ]);
-        const labels = [
-          "Newborn tracking",
-          "Growth monitoring",
-          "Immunization",
-          "Feeding",
-          "Micronutrients",
-          "Deworming",
-          "Follow-ups",
-        ];
-        results.forEach((result, index) => {
-          if (result.error)
-            throw new Error(`${labels[index]}: ${result.error.message}`);
-        });
-
-        const attachChild = (record) => {
-          const resident = childByHealthRecordId.get(
-            String(record.child_health_record_id),
-          );
-          return {
-            ...record,
-            child_name: resident
-              ? [resident.first_name, resident.middle_name, resident.last_name]
-                  .filter(Boolean)
-                  .join(" ")
-              : "Unknown child",
-          };
-        };
-        const newbornDateFields = [
-          "delivery_date",
-          "home_visit_24hrs_date",
-          "home_visit_1week_date",
-          "home_visit_2_3weeks_date",
-          "home_visit_4_6weeks_date",
-          "newborn_screening_date",
-        ];
-        const monitoringData = {
-          newborn: (results[0].data || [])
-            .filter((record) =>
-              newbornDateFields.some(
-                (field) =>
-                  record[field] &&
-                  record[field] >= startDate &&
-                  record[field] <= endDate,
-              ),
-            )
-            .map(attachChild),
-          growth: (results[1].data || []).map(attachChild),
-          immunization: (results[2].data || []).map(attachChild),
-          feeding: (results[3].data || []).map(attachChild),
-          micronutrients: (results[4].data || []).map(attachChild),
-          deworming: (results[5].data || []).map(attachChild),
-          followups: (results[6].data || []).map(attachChild),
-        };
-
-        if (!cancelled)
-          setLiveMonitoring({
-            reportId: selectedReport.id,
-            data: monitoringData,
-          });
-      } catch (error) {
-        console.error(
-          "Unable to load live child monitoring records for report:",
-          error,
-        );
-        if (!cancelled)
-          setLiveMonitoringError(
-            error.message || "Unable to load current child monitoring records.",
-          );
-      } finally {
-        if (!cancelled) setLiveMonitoringLoading(false);
-      }
-    }
-
-    loadLiveMonitoring();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedReport?.id]);
-
   useEffect(() => {
     let cancelled = false;
 
@@ -854,7 +564,8 @@ export default function BnsChildMonthlyReports() {
               username,
               role,
               barangay_id,
-              district_id
+              district_id,
+              is_retired
             `,
           )
           .eq("role", "bns")
@@ -922,7 +633,13 @@ export default function BnsChildMonthlyReports() {
         throw reportError;
       }
 
-      const safeReports = reportRows || [];
+      const safeReports = (reportRows || []).filter(
+        (report) =>
+          !(
+            report.status === "draft" &&
+            loadedBnsUsers[String(report.bns_id)]?.is_retired === true
+          ),
+      );
 
       // -----------------------------------------------------
 
@@ -1352,12 +1069,8 @@ export default function BnsChildMonthlyReports() {
         );
       }
 
-      // Use live monitoring only when it belongs to
-      // the report currently being reviewed.
       const currentMonitoring =
-        liveMonitoring?.reportId === selectedReport.id
-          ? liveMonitoring.data
-          : selectedReport.report_data?.child_monitoring || {};
+        selectedReport.report_data?.child_monitoring || {};
 
       await downloadBnsChildMonthlyReportPdf({
         user: bns,
@@ -1750,6 +1463,11 @@ export default function BnsChildMonthlyReports() {
 
                   <p className="mt-1 font-semibold text-gray-800">
                     {getUserFullName(bns)}
+                    {bns?.is_retired === true && (
+                      <span className="ml-2 text-xs text-gray-500">
+                        (Retired BNS)
+                      </span>
+                    )}
                   </p>
                 </div>
 
@@ -1765,7 +1483,7 @@ export default function BnsChildMonthlyReports() {
 
                 <div>
                   <p className="text-xs uppercase tracking-wide text-gray-400">
-                    Purok / Sitio
+                    Current Purok / Sitio
                   </p>
 
                   {localAreas.length > 0 ? (
@@ -1783,7 +1501,7 @@ export default function BnsChildMonthlyReports() {
                     </div>
                   ) : (
                     <p className="mt-1 font-semibold text-gray-400">
-                      No assigned Purok/Sitio
+                      No current Purok/Sitio assignment
                     </p>
                   )}
                 </div>
@@ -1876,35 +1594,23 @@ export default function BnsChildMonthlyReports() {
                     </h3>
                   </div>
                   <p className="text-sm text-gray-500">
-                    Current monitoring records for children in this BNS’s
-                    assigned areas during the selected reporting month. The
-                    saved report snapshot is used if live records cannot be
-                    loaded.
+                    Saved monitoring snapshot for this reporting period. Later
+                    changes to residents, assignments or worker accounts do not
+                    replace these records.
                   </p>
                 </div>
 
-                {liveMonitoringLoading && (
-                  <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-700">
-                    Loading the latest monitoring records for this BNS and
-                    reporting month...
-                  </div>
-                )}
-                {liveMonitoringError && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-                    {liveMonitoringError} Showing the monitoring snapshot saved
-                    with the report instead.
+                {!selectedReport.report_data?.child_monitoring && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    This report has no saved monitoring snapshot. Historical
+                    activity details are unavailable here; empty sections do not
+                    establish that no services occurred.
                   </div>
                 )}
                 {CHILD_MONITORING_SECTIONS.map((section) => {
                   const savedRows =
-                    selectedReport.report_data?.child_monitoring?.[
-                      section.key
-                    ] || [];
-                  const liveRows =
-                    liveMonitoring?.reportId === selectedReport.id
-                      ? liveMonitoring.data?.[section.key]
-                      : null;
-                  const rows = Array.isArray(liveRows) ? liveRows : savedRows;
+                    selectedReport.report_data?.child_monitoring?.[section.key];
+                  const rows = Array.isArray(savedRows) ? savedRows : [];
                   return (
                     <div
                       key={section.key}
@@ -2039,9 +1745,7 @@ export default function BnsChildMonthlyReports() {
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                disabled={
-                  downloadingPdf || savingReview || liveMonitoringLoading
-                }
+                disabled={downloadingPdf || savingReview}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {downloadingPdf ? (
@@ -2372,7 +2076,7 @@ export default function BnsChildMonthlyReports() {
 
                     <th className="px-5 py-4">Barangay</th>
 
-                    <th className="px-5 py-4">Purok / Sitio</th>
+                    <th className="px-5 py-4">Current Purok / Sitio</th>
 
                     <th className="px-5 py-4">Reporting Period</th>
 
@@ -2405,6 +2109,11 @@ export default function BnsChildMonthlyReports() {
                             <div>
                               <p className="font-semibold text-gray-800">
                                 {getUserFullName(report.bns)}
+                                {report.bns?.is_retired === true && (
+                                  <span className="ml-2 text-xs text-gray-500">
+                                    (Retired BNS)
+                                  </span>
+                                )}
                               </p>
 
                               <p className="text-xs text-gray-400">BNS</p>

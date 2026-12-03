@@ -215,13 +215,37 @@ const label = (value) =>
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 
-const displayName = (user) =>
+const baseDisplayName = (user) =>
   [user?.first_name, user?.middle_name, user?.last_name]
     .filter((part) => typeof part === "string" && part.trim())
     .join(" ")
     .trim() ||
   user?.username ||
   `User #${user?.id ?? ""}`;
+
+// Retirement is current account metadata, not a change to the saved report.
+const displayName = (user) =>
+  `${baseDisplayName(user)}${user?.is_retired === true ? " (Retired)" : ""}`;
+
+async function verifyReportActor(user) {
+  if (!user?.id) throw new Error("Please sign in again.");
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, role, district_id, is_active, is_retired")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !data ||
+    data.role !== "cho_admin" ||
+    data.is_active !== true ||
+    data.is_retired !== false
+  ) {
+    throw new Error(
+      "Your account is inactive, retired or no longer authorized. Please sign in again.",
+    );
+  }
+}
 
 const dateTime = (value) => {
   if (!value) return "—";
@@ -1141,8 +1165,10 @@ function ReportDocument({
         </section>
 
         <p className="text-xs leading-5 text-slate-500">
-          System-generated consolidated report. Please verify the figures and
-          required official form fields before official submission.
+          Historical figures are preserved from the saved report, regardless of
+          subsequent archiving or account retirement. System-generated
+          consolidated report. Please verify the figures and required official
+          form fields before official submission.
         </p>
       </div>
     </div>
@@ -1440,6 +1466,7 @@ export default function ChoFhsisReports() {
     setError("");
 
     try {
+      await verifyReportActor(readUser());
       // Fetch all forwarded/processed records, not only Supabase's default first page.
       const reportRows = [];
       const pageSize = 500;
@@ -1482,7 +1509,7 @@ export default function ChoFhsisReports() {
         const { data: userRows, error: usersError } = await supabase
           .from("users")
           .select(
-            "id, username, first_name, middle_name, last_name, role, district_id",
+            "id, username, first_name, middle_name, last_name, role, district_id, is_retired",
           )
           .in("id", userIds);
 
@@ -1501,6 +1528,8 @@ export default function ChoFhsisReports() {
       setDistricts(districtRows || []);
     } catch (err) {
       console.error("Failed to load CHO FHSIS reports:", err);
+      setReports([]);
+      setSelectedReport(null);
       setError(err.message || "Unable to load reports forwarded to CHO.");
     } finally {
       setLoading(false);
@@ -1557,6 +1586,7 @@ export default function ChoFhsisReports() {
     setNotice("");
 
     try {
+      await verifyReportActor(user);
       const now = new Date().toISOString();
       const payload = {
         status: nextStatus,

@@ -39,6 +39,11 @@ import DashboardLayout from "../components/DashboardLayout";
 import { supabase } from "../lib/supabase";
 
 const ROLE_STYLES = {
+  it_admin: {
+    label: "IT Admin",
+    color: "#475569",
+    badge: "bg-slate-100 text-slate-700",
+  },
   cho_admin: {
     label: "CHO Admin",
     color: "#7c3aed",
@@ -76,7 +81,30 @@ const REPORT_STATUS_STYLES = {
 
 const CHART_COLORS = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed"];
 
+const activeAccount = (a) => a.is_active === true && a.is_retired === false;
+
+// Fetch every page rather than relying on the default Supabase row limit.
+async function fetchAll(table, columns, order = "id", ascending = true) {
+  const rows = [];
+  const size = 500;
+  for (let offset = 0; ; offset += size) {
+    const result = await supabase
+      .from(table)
+      .select(columns)
+      .order(order, { ascending })
+      .order("id")
+      .range(offset, offset + size - 1);
+    if (result.error) return result;
+    rows.push(...(result.data || []));
+    if ((result.data || []).length < size) return { data: rows, error: null };
+  }
+}
+
 const EMPTY_DATA = {
+  archivedHouseholds: 0,
+  archivedResidents: 0,
+  archivedPregnancies: 0,
+  retiredAccounts: 0,
   districts: [],
   barangays: [],
   users: [],
@@ -163,36 +191,34 @@ function AdminDashboard() {
        * displaying districts, users, households, and residents.
        */
       const results = await Promise.allSettled([
-        supabase.from("districts").select("id, name").order("name"),
-        supabase
-          .from("barangays")
-          .select("id, name, district_id")
-          .order("name"),
-        supabase
-          .from("users")
-          .select(
-            "id, username, first_name, middle_name, last_name, role, district_id, barangay_id, is_active, created_at",
-          )
-          .order("created_at", { ascending: false }),
-        supabase.from("local_areas").select("id, name, type, barangay_id"),
-        supabase.from("households").select("id, household_code, local_area_id"),
-        supabase.from("residents").select("id, household_id"),
-        supabase.from("child_health_records").select("id"),
-        supabase.from("pregnant_women").select("id"),
-        supabase
-          .from("bhw_monthly_reports")
-          .select("id, bhw_id, month, year, status, submitted_at, created_at")
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("bns_child_monthly_reports")
-          .select("id, bns_id, month, year, status, submitted_at, created_at")
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("midwife_nurse_fhsis_reports")
-          .select(
-            "id, reporting_month, reporting_year, district_id, midwife_id, nurse_id, report_title, status, submitted_at, reviewed_at",
-          )
-          .order("submitted_at", { ascending: false }),
+        fetchAll("districts", "id, name", "name"),
+        fetchAll("barangays", "id, name, district_id", "name"),
+        fetchAll(
+          "users",
+          "id, username, first_name, middle_name, last_name, role, district_id, barangay_id, is_active, is_retired, created_at",
+          "created_at",
+          false,
+        ),
+        fetchAll("local_areas", "id, name, type, barangay_id"),
+        fetchAll(
+          "households",
+          "id, household_code, local_area_id, is_archived",
+        ),
+        fetchAll("residents", "id, household_id, is_archived"),
+        fetchAll("child_health_records", "id, resident_id"),
+        fetchAll("pregnant_women", "id, resident_id, is_archived, status"),
+        fetchAll(
+          "bhw_monthly_reports",
+          "id, bhw_id, month, year, status, submitted_at, updated_at",
+        ),
+        fetchAll(
+          "bns_child_monthly_reports",
+          "id, bns_id, report_month, report_year, status, submitted_at, updated_at",
+        ),
+        fetchAll(
+          "midwife_nurse_fhsis_reports",
+          "id, reporting_month, reporting_year, district_id, midwife_id, nurse_id, report_title, status, submitted_at, reviewed_at",
+        ),
       ]);
 
       const unpack = (result, label, optional = false) => {
@@ -254,7 +280,7 @@ function AdminDashboard() {
        * district overview. Do not silently present a failed core query
        * as if the database contained zero records.
        */
-      const coreResults = results.slice(0, 6);
+      const coreResults = results;
       const coreFailed = coreResults.some(
         (result) =>
           result.status === "rejected" ||
@@ -267,18 +293,47 @@ function AdminDashboard() {
         );
       }
 
+      if (coreFailed) return; // Retain last successful snapshot instead of publishing false zero totals.
+      const currentHouseholds = households.filter(
+        (h) => h.is_archived === false,
+      );
+      const householdIds = new Set(currentHouseholds.map((h) => String(h.id)));
+      const currentResidents = residents.filter(
+        (r) =>
+          r.is_archived === false && householdIds.has(String(r.household_id)),
+      );
+      const residentIds = new Set(currentResidents.map((r) => String(r.id)));
+      const retiredIds = new Set(
+        users.filter((u) => u.is_retired === true).map((u) => String(u.id)),
+      );
+      const keepReport = (report, authorId) =>
+        report.status !== "draft" ||
+        Boolean(report.submitted_at) ||
+        !retiredIds.has(String(authorId));
       setData({
+        archivedHouseholds: households.filter((h) => h.is_archived === true)
+          .length,
+        archivedResidents: residents.filter((r) => r.is_archived === true)
+          .length,
+        archivedPregnancies: pregnantWomen.filter((p) => p.is_archived === true)
+          .length,
+        retiredAccounts: retiredIds.size,
         districts,
         barangays,
-        users,
+        users: users.filter((u) => u.is_retired === false),
         localAreas,
-        households,
-        residents,
-        childHealthRecords,
-        pregnantWomen,
-        bhwReports,
-        bnsReports,
-        fhsisReports,
+        households: currentHouseholds,
+        residents: currentResidents,
+        childHealthRecords: childHealthRecords.filter((c) =>
+          residentIds.has(String(c.resident_id)),
+        ),
+        pregnantWomen: pregnantWomen.filter(
+          (p) =>
+            p.is_archived === false && residentIds.has(String(p.resident_id)),
+        ),
+        bhwReports: bhwReports.filter((r) => keepReport(r, r.bhw_id)),
+        bnsReports: bnsReports.filter((r) => keepReport(r, r.bns_id)),
+        fhsisReports: fhsisReports.filter((r) => keepReport(r, r.midwife_id)),
       });
 
       setLastUpdated(new Date());
@@ -302,11 +357,11 @@ function AdminDashboard() {
       data.users.filter(
         (account) =>
           String(account.role || "").toLowerCase() === role &&
-          account.is_active !== false,
+          activeAccount(account),
       ).length;
 
-    const activeAccounts = data.users.filter(
-      (account) => account.is_active !== false,
+    const activeAccounts = data.users.filter((account) =>
+      activeAccount(account),
     ).length;
 
     return [
@@ -355,21 +410,21 @@ function AdminDashboard() {
       {
         title: "Households",
         value: data.households.length,
-        description: "Registered households",
+        description: "Non-archived households",
         icon: Home,
         iconStyle: "bg-indigo-50 text-indigo-600",
       },
       {
         title: "Residents",
         value: data.residents.length,
-        description: "Registered residents",
+        description: "Non-archived residents in current households",
         icon: Users,
         iconStyle: "bg-teal-50 text-teal-600",
       },
       {
         title: "Health Records",
         value: data.childHealthRecords.length + data.pregnantWomen.length,
-        description: "Child and pregnancy records",
+        description: "Non-archived child and pregnancy records",
         icon: Activity,
         iconStyle: "bg-rose-50 text-rose-600",
       },
@@ -412,7 +467,12 @@ function AdminDashboard() {
       );
 
       const districtUsers = data.users.filter(
-        (account) => String(account.district_id) === String(district.id),
+        (account) =>
+          activeAccount(account) &&
+          String(
+            account.district_id ??
+              barangayById.get(String(account.barangay_id))?.district_id,
+          ) === String(district.id),
       );
 
       const districtNurses = districtUsers.filter(
@@ -465,7 +525,9 @@ function AdminDashboard() {
         );
 
         const barangayUsers = data.users.filter(
-          (account) => String(account.barangay_id) === String(barangay.id),
+          (account) =>
+            activeAccount(account) &&
+            String(account.barangay_id) === String(barangay.id),
         );
 
         return {
@@ -509,7 +571,7 @@ function AdminDashboard() {
         name: details.label,
         role,
         count: data.users.filter(
-          (account) => account.role === role && account.is_active !== false,
+          (account) => account.role === role && activeAccount(account),
         ).length,
         color: details.color,
       }))
@@ -539,12 +601,12 @@ function AdminDashboard() {
       ...data.bhwReports.map((report) => ({
         ...report,
         reportType: "BHW Monthly Report",
-        date: report.submitted_at || report.created_at,
+        date: report.submitted_at || report.updated_at,
       })),
       ...data.bnsReports.map((report) => ({
         ...report,
         reportType: "BNS Child Monthly Report",
-        date: report.submitted_at || report.created_at,
+        date: report.submitted_at || report.updated_at,
       })),
       ...data.fhsisReports.map((report) => ({
         ...report,
@@ -715,7 +777,9 @@ function AdminDashboard() {
                         {stat.title}
                       </p>
                       <p className="mt-3 text-3xl font-bold tracking-tight text-gray-900">
-                        {loading ? "—" : formatNumber(stat.value)}
+                        {loading || !lastUpdated
+                          ? "—"
+                          : formatNumber(stat.value)}
                       </p>
                     </div>
 
@@ -735,6 +799,30 @@ function AdminDashboard() {
           </div>
         </section>
 
+        <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+          <h2 className="font-bold text-gray-900">
+            Archived and Retired Records
+          </h2>
+          <p className="mt-1 text-sm text-gray-500">
+            Explicitly archived records and retired accounts, separate from
+            current totals.
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+            {[
+              ["Archived households", data.archivedHouseholds],
+              ["Archived residents", data.archivedResidents],
+              ["Archived pregnancies", data.archivedPregnancies],
+              ["Retired accounts", data.retiredAccounts],
+            ].map(([label, count]) => (
+              <div key={label} className="rounded-xl bg-gray-50 p-4">
+                <p className="text-sm text-gray-600">{label}</p>
+                <p className="mt-2 text-2xl font-bold">
+                  {lastUpdated ? formatNumber(count) : "—"}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
         {/* Charts */}
         <section>
           <div className="mb-4">
@@ -1139,12 +1227,12 @@ function AdminDashboard() {
 
                         <span
                           className={`text-xs ${
-                            account.is_active === false
+                            !activeAccount(account)
                               ? "text-red-600"
                               : "text-emerald-600"
                           }`}
                         >
-                          {account.is_active === false ? "Inactive" : "Active"}
+                          {!activeAccount(account) ? "Inactive" : "Active"}
                         </span>
                       </div>
                     </div>
@@ -1202,11 +1290,16 @@ function AdminDashboard() {
               </div>
 
               <div className="rounded-xl bg-emerald-50 p-4">
-                <p className="text-xs font-medium text-emerald-600">Reviewed</p>
+                <p className="text-xs font-medium text-emerald-600">
+                  Reviewed / Approved
+                </p>
                 <p className="mt-2 text-2xl font-bold text-emerald-800">
                   {loading
                     ? "—"
-                    : formatNumber(reportSummary.counts.reviewed || 0)}
+                    : formatNumber(
+                        (reportSummary.counts.reviewed || 0) +
+                          (reportSummary.counts.approved || 0),
+                      )}
                 </p>
               </div>
 

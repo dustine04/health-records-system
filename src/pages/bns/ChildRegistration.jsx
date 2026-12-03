@@ -127,6 +127,29 @@ function generateHouseholdCode() {
   return `HH-${random}`;
 }
 
+
+// Unknown archive status is not treated as active.
+const activeChild = (child) => child?.is_archived === false && child?.households?.is_archived === false;
+async function verifyResident(id) {
+  const { data, error } = await supabase.from("residents")
+    .select("id,is_archived,households!inner(is_archived)").eq("id", id).maybeSingle();
+  if (error) throw error;
+  if (!activeChild(data)) throw new Error("Resident or household is archived or unavailable.");
+  return data;
+}
+async function visibleChildren(rows) {
+  if (!navigator.onLine) return rows.filter(activeChild);
+  const ids = rows.map(c => c.id).filter(id => /^\d+$/.test(String(id)));
+  const verified = new Set();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase.from("residents")
+      .select("id,is_archived,households!inner(is_archived)").in("id", ids.slice(i,i+200));
+    if (error) throw error;
+    for (const row of data || []) if (activeChild(row)) verified.add(String(row.id));
+  }
+  return rows.filter(c => verified.has(String(c.id))).map(c => ({...c,is_archived:false,households:{...c.households,is_archived:false}}));
+}
+
 function ChildRegistration() {
   const storedUser = localStorage.getItem("user");
   const user = storedUser ? JSON.parse(storedUser) : null;
@@ -502,7 +525,11 @@ function ChildRegistration() {
 
   const showLocal = async () => {
     const local = await getCachedChildren(user.id);
-    setChildren(local.children);
+    const localRows = local.children.filter(c => String(c.id).startsWith("local:"));
+    const queued = await childOfflineDB.mutations.toArray();
+    const newIds = new Set(queued.filter(m => String(m.userId) === String(user.id) && m.kind === "create-child").map(m => `local:${m.uuid}`));
+    setChildren([]);
+    setChildren([...(await visibleChildren(local.children)), ...localRows.filter(c => newIds.has(String(c.id)))]);
     setAssignedAreas(local.areas);
     setPending(local.pending);
     if (showPendingChanges) void loadPendingChanges();
@@ -534,6 +561,13 @@ function ChildRegistration() {
     if (!navigator.onLine || syncing) return;
     setSyncing(true);
     try {
+      const queued = (await childOfflineDB.mutations.toArray()).filter(m => String(m.userId) === String(user.id));
+      for (const m of queued) {
+        if (m.kind === "create-child") continue;
+        const id = m.residentId ?? m.resident_id ?? m.record?.resident_id;
+        if (!id) throw new Error("Pending registration target cannot be verified. Contact IT.");
+        await verifyResident(id);
+      }
       const result = await syncChildMutations(user.id);
       if (result?.error) {
         setSyncError(result.error);
@@ -731,7 +765,7 @@ function ChildRegistration() {
         new Map(
           children
             .map((child) => child.households)
-            .filter((h) => h?.id && areaIds.includes(Number(h.local_area_id)))
+            .filter((h) => h?.id && h.is_archived === false && areaIds.includes(Number(h.local_area_id)))
             .map((h) => [String(h.id), h]),
         ).values(),
       );
@@ -741,7 +775,8 @@ function ChildRegistration() {
       try {
         const { data, error } = await supabase
           .from("households")
-          .select("id,household_code,household_head,local_area_id")
+          .select("id,household_code,household_head,local_area_id,is_archived")
+          .eq("is_archived", false)
           .in("local_area_id", areaIds)
           .order("household_head");
         if (error) throw error;
@@ -1055,6 +1090,15 @@ function ChildRegistration() {
     cancelDraftTimer();
     try {
       setSaving(true);
+      if (!newChildMode && !String(form.resident_id).startsWith("local:")) {
+        if (navigator.onLine) await verifyResident(form.resident_id);
+        else if (!children.some(c => String(c.id) === String(form.resident_id) && activeChild(c))) throw new Error("Resident archive status unavailable.");
+      }
+      if (newChildMode && householdMode === "existing") {
+        const {data,error} = await supabase.from("households").select("id,is_archived,local_area_id").eq("id",selectedHouseholdId).maybeSingle();
+        if (error) throw error;
+        if (data?.is_archived !== false || !assignedAreas.some(x => String(x.id) === String(data.local_area_id))) throw new Error("Household archived or unavailable.");
+      }
       const childData = {
         date_of_registration: form.date_of_registration || null,
         document_record_no: form.document_record_no.trim() || null,
@@ -1289,6 +1333,7 @@ function ChildRegistration() {
     )
       return;
     try {
+      if (!String(child.id).startsWith("local:")) throw new Error("Existing child health records must be preserved. Contact IT for authorized corrections.");
       if (String(child.id).startsWith("local:")) {
         // This registration has never reached Supabase. Cancel its whole creation.
         await childOfflineDB.mutations.delete(String(child.id).slice(6));

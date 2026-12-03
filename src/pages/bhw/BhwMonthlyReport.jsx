@@ -293,7 +293,7 @@ function mergeReport(existing, generated) {
     monitoring_summary: {
       ...EMPTY_REPORT.monitoring_summary,
       ...(existingReport.monitoring_summary || {}),
-      ...(generated.monitoring_summary || {}),
+      ...(generated.monitoring_summary || EMPTY_REPORT.monitoring_summary),
     },
 
     prenatal_checkup: generated.prenatal_checkup,
@@ -301,6 +301,7 @@ function mergeReport(existing, generated) {
     deliveries: {
       ...EMPTY_REPORT.deliveries,
       ...(existingReport.deliveries || {}),
+      total: 0, at_health_facility: 0, with_completed_4_hv: 0, home_delivery: 0,
       ...(generated.deliveries || {}),
     },
 
@@ -425,6 +426,7 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
                     Pregnant Woman #{index + 1}
                   </span>
 
+                  {pregnancy.is_archived && <Badge className="bg-gray-200 text-gray-700">Archived - historical record</Badge>}
                   {pregnancy.family_record_no && (
                     <Badge className="bg-purple-50 text-purple-700">
                       Family Record: {pregnancy.family_record_no}
@@ -561,7 +563,7 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
           </div>
 
           {/* MONITORING AND FOLLOW-UP */}
-
+          {woman.monitoring_eligible !== false && (
           <div>
             <div className="mb-3 flex items-center gap-2">
               <AlertCircle size={18} className="text-orange-600" />
@@ -616,6 +618,8 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
             </p>
           </div>
 
+          )}
+          {woman.monitoring_eligible === false && <p className="text-sm text-gray-500">Historical record: excluded from current monitoring alerts.</p>}
           {/* LOCATION */}
 
           <div>
@@ -1506,6 +1510,15 @@ export default function BhwMonthlyReport() {
        9. BUILD PREGNANT WOMEN
     ------------------------------------------------------- */
 
+    // Historical activity and current monitoring are separate populations.
+    const ongoingStatuses = new Set(["active", "for_review", "high_risk", "referred"]);
+    const isCurrentlyOngoing = (p) => !p.is_archived && ongoingStatuses.has(p.status);
+    const overlapsMonth = (p) => {
+      const outcomeDate = p.date_of_delivery;
+      if (outcomeDate) return new Date(`${outcomeDate}T00:00:00`) >= start;
+      // Without a dated outcome, do not infer historical carryover for closed cases.
+      return isCurrentlyOngoing(p);
+    };
     const pregnantWomen = registeredByEndOfMonth
       .map((pregnancy) => {
         const resident = residentMap.get(Number(pregnancy.resident_id));
@@ -1518,7 +1531,7 @@ export default function BhwMonthlyReport() {
 
         const localArea = household.local_areas || {};
 
-        const ancVisits = ancByPregnancy.get(Number(pregnancy.id)) || [];
+        const ancVisits = (ancByPregnancy.get(Number(pregnancy.id)) || []).filter(v => v.visit_date && new Date(`${v.visit_date}T00:00:00`) < end);
 
         const homeVisits =
           homeVisitsByPregnancy.get(Number(pregnancy.id)) || [];
@@ -1536,6 +1549,13 @@ export default function BhwMonthlyReport() {
         const monthlyReferrals = referrals.filter((referral) =>
           isDateInRange(referral.referral_date, start, end),
         );
+
+        const monitoringEligible = isCurrentlyOngoing(pregnancy);
+        const relevant = overlapsMonth(pregnancy) ||
+          isDateInRange(pregnancy.date_of_registration, start, end) ||
+          monthlyAnc.length > 0 || monthlyHomeVisits.length > 0 || monthlyReferrals.length > 0 ||
+          isDateInRange(pregnancy.date_of_delivery, start, end);
+        if (!relevant) return null;
 
         // Monitoring indicators use records already stored in Supabase.
         // They are follow-up prompts, not a clinical diagnosis.
@@ -1650,6 +1670,8 @@ export default function BhwMonthlyReport() {
 
           mc_book: Boolean(pregnancy.mc_book_number),
 
+          monitoring_eligible: monitoringEligible,
+          pregnancy_overlaps_month: overlapsMonth(pregnancy),
           monitoring: {
             pregnancy_status: pregnancy.status || "Not recorded",
             flagged_high_risk: flaggedHighRisk,
@@ -1658,7 +1680,7 @@ export default function BhwMonthlyReport() {
             next_home_visit_date: upcomingHomeVisitDate,
             no_anc_record_this_month: monthlyAnc.length === 0,
             urgent_open_referrals: urgentOpenReferrals.length,
-            flags: monitoringFlags,
+            flags: monitoringEligible ? monitoringFlags : [],
           },
 
           monthly_anc: monthlyAnc,
@@ -1685,7 +1707,7 @@ export default function BhwMonthlyReport() {
         `${pregnancy.date_of_registration}T00:00:00`,
       );
 
-      return registrationDate < start;
+      return registrationDate < start && overlapsMonth(pregnancy);
     });
 
     const registeredDuringMonth = registeredByEndOfMonth.filter((pregnancy) =>
@@ -1696,9 +1718,10 @@ export default function BhwMonthlyReport() {
       (woman) => woman.monthly_home_visits.length > 0,
     );
 
-    const womenWithMCBook = pregnantWomen.filter((woman) => woman.mc_book);
+    const trackedWomen = pregnantWomen.filter((woman) => woman.pregnancy_overlaps_month || isDateInRange(woman.pregnancy.date_of_registration, start, end));
+    const womenWithMCBook = trackedWomen.filter((woman) => woman.mc_book);
 
-    const womenWithBirthPlan = pregnantWomen.filter(
+    const womenWithBirthPlan = trackedWomen.filter(
       (woman) => woman.birth_plan,
     );
 
@@ -1716,31 +1739,32 @@ export default function BhwMonthlyReport() {
       // PNV4 is not stored in the reviewed pregnancy/visit fields, so that
       // value remains manually editable in the report.
       with_completed_4_hv: deliveredThisMonth.filter(
-        (woman) => (woman.all_home_visits || []).length >= 4,
+        (woman) => (woman.all_home_visits || []).filter(v => v.visit_date && v.visit_date <= woman.pregnancy_outcome.date_of_delivery).length >= 4,
       ).length,
       home_delivery: deliveredThisMonth.filter((woman) =>
         /home/i.test(woman.pregnancy_outcome?.place_of_delivery || ""),
       ).length,
     };
 
+    const monitoringWomen = pregnantWomen.filter((woman) => woman.monitoring_eligible);
     const monitoringSummary = {
-      high_risk_or_flagged: pregnantWomen.filter(
+      high_risk_or_flagged: monitoringWomen.filter(
         (woman) => woman.monitoring?.flagged_high_risk,
       ).length,
-      for_review: pregnantWomen.filter(
+      for_review: monitoringWomen.filter(
         (woman) => woman.monitoring?.flagged_for_review,
       ).length,
-      overdue_home_followups: pregnantWomen.filter(
+      overdue_home_followups: monitoringWomen.filter(
         (woman) => woman.monitoring?.overdue_home_followup,
       ).length,
-      no_anc_record_this_month: pregnantWomen.filter(
+      no_anc_record_this_month: monitoringWomen.filter(
         (woman) => woman.monitoring?.no_anc_record_this_month,
       ).length,
-      urgent_open_referrals: pregnantWomen.reduce(
+      urgent_open_referrals: monitoringWomen.reduce(
         (sum, woman) => sum + (woman.monitoring?.urgent_open_referrals || 0),
         0,
       ),
-      without_upcoming_home_visit: pregnantWomen.filter(
+      without_upcoming_home_visit: monitoringWomen.filter(
         (woman) => !woman.monitoring?.next_home_visit_date,
       ).length,
     };
@@ -1763,6 +1787,7 @@ export default function BhwMonthlyReport() {
 
         prenatalCheckup[key].push({
           ...visit,
+          is_archived: Boolean(woman.pregnancy.is_archived),
 
           pregnant_woman_id: woman.pregnant_woman_id,
 
@@ -1789,7 +1814,7 @@ export default function BhwMonthlyReport() {
 
         new: registeredDuringMonth.length,
 
-        total: registeredByEndOfMonth.length,
+        total: registeredBeforeMonth.length + registeredDuringMonth.length,
 
         mc_book: womenWithMCBook.length,
 
@@ -2525,7 +2550,7 @@ export default function BhwMonthlyReport() {
         <SectionCard
           title="Pregnancy Tracking Summary"
           icon={HeartPulse}
-          description="Automatically calculated from pregnancy registrations and monthly home visits."
+          description="Carryover pregnancies and new registrations during the selected month, including valid historical episodes."
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <NumberInput
@@ -2543,7 +2568,7 @@ export default function BhwMonthlyReport() {
             />
 
             <NumberInput
-              label="Total Pregnant Women"
+              label="Total Pregnancies Tracked During Month"
               value={report.pregnancy_tracking.total}
               disabled
               onChange={() => {}}
@@ -2579,7 +2604,7 @@ export default function BhwMonthlyReport() {
         <SectionCard
           title="Monitoring & Follow-up Summary"
           icon={AlertCircle}
-          description="Automatically calculated from available pregnancy status, ANC, home-visit, and referral records."
+          description="Current ongoing, non-archived pregnancies only. ANC activity is measured for the selected month; scheduling alerts reflect today."
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-lg border border-red-200 bg-red-50 p-4">
@@ -2656,9 +2681,9 @@ export default function BhwMonthlyReport() {
         ================================================= */}
 
         <SectionCard
-          title="Pregnant Women — Individual Records"
+          title="Pregnancy Records — Monthly Activity"
           icon={Users}
-          description="Each woman's ANC visits, home visits and referrals are grouped under her own pregnancy record."
+          description="Includes relevant historical and archived pregnancy activity. Archived records are excluded from current monitoring alerts."
         >
           {report.pregnant_women.length > 0 && (
             <div className="mb-4 flex flex-wrap justify-end gap-2">

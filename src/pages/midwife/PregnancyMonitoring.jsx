@@ -62,6 +62,21 @@ const today = () => {
 // Set to true to restore Midwife SMS sending.
 const MIDWIFE_ANC_SMS_ENABLED = false;
 
+// Unknown archive status in older caches is not safe for monitoring.
+const monitorable = (p) => p?.is_archived === false;
+const visiblePregnancies = (rows) => (rows || []).filter(monitorable);
+async function verifyMonitorable(id) {
+  const { data, error } = await supabase
+    .from("pregnant_women")
+    .select("id, is_archived")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!monitorable(data))
+    throw new Error(
+      "Pregnancy is archived or unavailable. Refresh monitoring.",
+    );
+}
 const DRAFT_SAVE_DELAY = 500;
 const formatDraftTime = (value) => {
   if (!value) return "";
@@ -602,10 +617,13 @@ export default function PregnancyMonitoring() {
     if (!user?.id || syncing || !navigator.onLine) return;
     setSyncing(true);
     try {
+      for (const item of await pendingPregnancyChanges(user)) {
+        await verifyMonitorable(item.pregnancyId);
+      }
       const count = await syncPregnancyChanges(user);
       setOfflineNotice(`${count} queued change(s) synchronized.`);
       await loadPregnancies();
-      if (selectedPregnancy) await openPregnancy(selectedPregnancy);
+      // Refresh the directory; do not reopen a potentially archived selection.
     } catch (error) {
       setOfflineNotice(
         `Sync stopped: ${error.message}. Remaining changes are kept locally.`,
@@ -653,7 +671,7 @@ export default function PregnancyMonitoring() {
       setLoading(false);
       setAuthorizationChecked(true);
     }
-  }, [user]);
+  }, [user, online]);
 
   const checkNurseAuthorization = async () => {
     setLoading(true);
@@ -707,6 +725,7 @@ export default function PregnancyMonitoring() {
             "id, first_name, middle_name, last_name, username, email, is_active, district_id",
           )
           .eq("role", "nurse")
+          .eq("is_retired", false)
           .eq("district_id", user.district_id)
           .order("last_name", { ascending: true }),
         supabase
@@ -756,6 +775,17 @@ export default function PregnancyMonitoring() {
     try {
       setAccessSavingId(nurse.id);
       setNurseAccessError("");
+      const { data: eligible, error: eligibilityError } = await supabase
+        .from("users")
+        .select("id")
+        .eq("id", nurse.id)
+        .eq("role", "nurse")
+        .eq("district_id", user.district_id)
+        .eq("is_retired", false)
+        .maybeSingle();
+      if (eligibilityError) throw eligibilityError;
+      if (!eligible)
+        throw new Error("Nurse account is retired or unavailable.");
       const existing = nurse.pregnancy_access;
       let result;
       if (existing?.id) {
@@ -823,7 +853,7 @@ export default function PregnancyMonitoring() {
 
       if (!navigator.onLine) {
         const cached = await getPregnancyCache(user, "pregnancies");
-        setPregnancies(cached || []);
+        setPregnancies(visiblePregnancies(cached));
         setOfflineNotice(
           cached
             ? "Showing cached pregnancy records."
@@ -865,12 +895,14 @@ export default function PregnancyMonitoring() {
       const { data: pregnancyData, error: pregnancyError } = await supabase
         .from("pregnant_women")
         .select("*")
+        .eq("is_archived", false)
         .order("created_at", { ascending: false });
 
       if (pregnancyError) throw pregnancyError;
 
       if (!pregnancyData?.length) {
         setPregnancies([]);
+        await setPregnancyCache(user, "pregnancies", []);
         return;
       }
 
@@ -995,12 +1027,13 @@ export default function PregnancyMonitoring() {
           latestAncMap[String(pregnancy.id)]?.next_visit_date || null,
       }));
 
+      combined = visiblePregnancies(combined);
       setPregnancies(combined);
       await setPregnancyCache(user, "pregnancies", combined);
     } catch (error) {
       console.error("Error loading pregnancies:", error);
       const cached = user ? await getPregnancyCache(user, "pregnancies") : null;
-      setPregnancies(cached || []);
+      setPregnancies(visiblePregnancies(cached));
       setOfflineNotice(
         cached
           ? "Network unavailable; showing cached records."
@@ -1087,6 +1120,7 @@ export default function PregnancyMonitoring() {
     try {
       if (!navigator.onLine)
         throw new Error("An internet connection is required to send SMS.");
+      await verifyMonitorable(smsTarget.id);
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token)
         throw new Error("Please sign in again to send SMS reminders.");
@@ -1214,6 +1248,9 @@ export default function PregnancyMonitoring() {
 
   const openPregnancy = async (pregnancy) => {
     try {
+      if (!monitorable(pregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(pregnancy.id);
       setSelectedPregnancy(pregnancy);
       setLoadingDetails(true);
 
@@ -1292,6 +1329,34 @@ export default function PregnancyMonitoring() {
   // cannot lose changes while the 500ms debounce is still pending.
   const draftRef = useRef(null);
   const draftOpenToken = useRef(0);
+  useEffect(() => {
+    if (
+      loading ||
+      !selectedPregnancy ||
+      pregnancies.some((p) => String(p.id) === String(selectedPregnancy.id))
+    )
+      return;
+    const snapshot = draftRef.current;
+    if (snapshot && user)
+      void savePregnancyDraft(user, snapshot.key, snapshot.data).catch(
+        console.error,
+      );
+    ++draftOpenToken.current;
+    draftRef.current = null;
+    setDraftReady(false);
+    setActiveDraftKey(null);
+    setAncModal(false);
+    setReferralModal(false);
+    setOutcomeModal(false);
+    setSmsTarget(null);
+    setSelectedPregnancy(null);
+    setHomeVisits([]);
+    setAncVisits([]);
+    setReferrals([]);
+    setOfflineNotice(
+      "Selected pregnancy is no longer available for monitoring.",
+    );
+  }, [pregnancies, selectedPregnancy, loading, user]);
 
   const prepareDraft = async (key, initialData, formLabel, applyData) => {
     const token = ++draftOpenToken.current;
@@ -1449,6 +1514,7 @@ export default function PregnancyMonitoring() {
   };
 
   const openAddAnc = (row) => {
+    if (!monitorable(selectedPregnancy)) return;
     if (!row?.vitals || user?.role !== "midwife" || !navigator.onLine) return;
     setIntake(row);
     if (pregnancyClosed(selectedPregnancy)) return;
@@ -1480,6 +1546,7 @@ export default function PregnancyMonitoring() {
   };
 
   const openEditAnc = (visit) => {
+    if (!monitorable(selectedPregnancy)) return;
     setIntake(null);
     setEditingAnc(visit);
 
@@ -1552,6 +1619,8 @@ export default function PregnancyMonitoring() {
     payload,
     label,
   ) => {
+    if (!monitorable(selectedPregnancy))
+      throw new Error("Pregnancy is archived or unavailable.");
     await queuePregnancyChange(user, {
       table,
       method,
@@ -1570,7 +1639,7 @@ export default function PregnancyMonitoring() {
 
   const saveAnc = async (event) => {
     event.preventDefault();
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
     if (
       !editingAnc &&
       (pregnancyClosed(selectedPregnancy) ||
@@ -1588,6 +1657,9 @@ export default function PregnancyMonitoring() {
     }
 
     try {
+      if (!monitorable(selectedPregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       setSaving(true);
 
       const payload = {
@@ -1708,6 +1780,9 @@ export default function PregnancyMonitoring() {
     if (!window.confirm(`Delete ANC Visit #${visit.visit_number}?`)) return;
 
     try {
+      if (!monitorable(selectedPregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       if (!navigator.onLine) {
         await queueClinicalOffline(
           "pregnant_woman_visits",
@@ -1753,6 +1828,7 @@ export default function PregnancyMonitoring() {
   ========================================================= */
 
   const openReferral = (referral) => {
+    if (!monitorable(selectedPregnancy)) return;
     setSelectedReferral(referral);
     const initialData = {
       status: referral.status || "pending",
@@ -1776,6 +1852,9 @@ export default function PregnancyMonitoring() {
     if (!selectedReferral) return;
 
     try {
+      if (!monitorable(selectedPregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       setSaving(true);
 
       if (!navigator.onLine) {
@@ -1842,7 +1921,7 @@ export default function PregnancyMonitoring() {
   ========================================================= */
 
   const openOutcomeModal = () => {
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
     const initialForm = {
       status: selectedPregnancy.status || "active",
       pregnancy_outcome: selectedPregnancy.pregnancy_outcome || "",
@@ -1864,7 +1943,7 @@ export default function PregnancyMonitoring() {
 
   const saveOutcome = async (event) => {
     event.preventDefault();
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
     if (
       pregnancyClosed(outcomeForm) &&
       (!outcomeForm.date_of_delivery || outcomeForm.date_of_delivery > today())
@@ -1874,6 +1953,9 @@ export default function PregnancyMonitoring() {
     }
 
     try {
+      if (!monitorable(selectedPregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       setSaving(true);
 
       if (!navigator.onLine) {
@@ -1909,6 +1991,7 @@ export default function PregnancyMonitoring() {
           attended_by: outcomeForm.attended_by || null,
         })
         .eq("id", selectedPregnancy.id)
+        .eq("is_archived", false)
         .select("id")
         .single();
 
@@ -1959,9 +2042,12 @@ export default function PregnancyMonitoring() {
   };
 
   const updateStatus = async (status) => {
-    if (!selectedPregnancy) return;
+    if (!monitorable(selectedPregnancy)) return;
 
     try {
+      if (!monitorable(selectedPregnancy))
+        throw new Error("Pregnancy is archived or unavailable.");
+      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       if (!navigator.onLine) {
         await queueClinicalOffline(
           "pregnant_women",
@@ -1978,6 +2064,7 @@ export default function PregnancyMonitoring() {
         .from("pregnant_women")
         .update({ status })
         .eq("id", selectedPregnancy.id)
+        .eq("is_archived", false)
         .select("id")
         .single();
 
@@ -3636,7 +3723,7 @@ function PostpartumReview({ pregnancy, user, online }) {
   const [target, setTarget] = useState(null);
   const [notes, setNotes] = useState("");
   const [status, setStatus] = useState("reviewed");
-  const canReview = user?.role === "midwife";
+  const canReview = user?.role === "midwife" && monitorable(pregnancy);
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -3646,6 +3733,7 @@ function PostpartumReview({ pregnancy, user, online }) {
         throw new Error("Connect to the internet to view postpartum records.");
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token) throw new Error("Please sign in again.");
+      await verifyMonitorable(pregnancy.id);
       const { data, error } = await supabase.rpc(
         "mchms_list_postpartum_visits",
         { p_token: token, p_pregnancy_id: pregnancy.id },
@@ -3674,6 +3762,7 @@ function PostpartumReview({ pregnancy, user, online }) {
     try {
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token) throw new Error("Please sign in again.");
+      await verifyMonitorable(pregnancy.id);
       const { error } = await supabase.rpc("mchms_review_postpartum_visit", {
         p_token: token,
         p_pregnancy_id: pregnancy.id,
@@ -3841,6 +3930,7 @@ function AncIntake({ pregnancy, user, online, onAssess }) {
   const requestId = useRef(null);
   const lock = useRef(false);
   const rpc = async (name, args = {}) => {
+    await verifyMonitorable(pregnancy.id);
     const token = sessionStorage.getItem("mchms_session_token");
     if (!token) throw new Error("Please sign in again.");
     const { data, error } = await supabase.rpc(name, {

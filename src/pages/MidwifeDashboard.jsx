@@ -49,6 +49,50 @@ import { useNavigate } from "react-router-dom";
 import DashboardLayout from "../components/DashboardLayout";
 import { supabase } from "../lib/supabase";
 
+const one = (v) => (Array.isArray(v) ? v[0] : v);
+async function verifyDashboardAccount(user) {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id,role,district_id,barangay_id,is_active,is_retired")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !data ||
+    data.role !== user.role ||
+    data.is_active !== true ||
+    data.is_retired !== false ||
+    String(data.district_id) !== String(user.district_id) ||
+    String(data.barangay_id ?? "") !== String(user.barangay_id ?? "")
+  )
+    throw new Error(
+      "Account inactive, retired or assignment changed. Please sign in again.",
+    );
+}
+function eligibleResident(resident) {
+  return (
+    resident?.is_archived === false &&
+    one(resident.households)?.is_archived === false
+  );
+}
+async function filterPostpartumRows(rows) {
+  const ids = [
+    ...new Set(rows.map((r) => r.pregnancy_id).filter((id) => id != null)),
+  ];
+  const allowed = new Set();
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase
+      .from("pregnant_women")
+      .select("id,is_archived,residents(is_archived,households(is_archived))")
+      .in("id", ids.slice(i, i + 100))
+      .eq("is_archived", false);
+    if (error) throw error;
+    for (const p of data || [])
+      if (eligibleResident(one(p.residents))) allowed.add(String(p.id));
+  }
+  return rows.filter((r) => allowed.has(String(r.pregnancy_id)));
+}
+
 /* =========================================================
    HELPERS
 ========================================================= */
@@ -394,12 +438,13 @@ function MidwifeDashboard() {
     setChildLoading(true);
     setChildError("");
     try {
+      await verifyDashboardAccount(user);
       const children = [];
       for (let offset = 0; ; offset += 500) {
         const { data, error } = await supabase
           .from("child_health_records")
           .select(
-            `id,resident_id,residents(id,first_name,middle_name,last_name,households(id,household_code,local_area_id,local_areas(id,name,barangays(id,name,district_id))))`,
+            `id,resident_id,residents(id,is_archived,first_name,middle_name,last_name,households(id,is_archived,household_code,local_area_id,local_areas(id,name,barangays(id,name,district_id))))`,
           )
           .order("id", { ascending: true })
           .range(offset, offset + 499);
@@ -418,6 +463,7 @@ function MidwifeDashboard() {
         })
         .filter(
           (child) =>
+            eligibleResident(child.resident) &&
             String(child.barangay?.district_id) === String(user.district_id),
         );
       const ids = scoped.map((child) => child.id);
@@ -474,6 +520,8 @@ function MidwifeDashboard() {
       result.sort((a, b) => a.date.localeCompare(b.date));
       setChildAppointments(result);
     } catch (error) {
+      setChildAppointments([]);
+      setChildSmsTarget(null);
       console.error("Child appointment load failed:", error);
       setChildError(error?.message || "Could not load child appointments.");
     } finally {
@@ -551,6 +599,25 @@ function MidwifeDashboard() {
     setChildFeedback("");
     setChildSuccess("");
     try {
+      await verifyDashboardAccount(user);
+      const { data: child, error: childError } = await supabase
+        .from("child_health_records")
+        .select(
+          "id,residents(is_archived,households(is_archived,local_areas(barangays(district_id))))",
+        )
+        .eq("id", childSmsTarget.childId)
+        .maybeSingle();
+      if (childError) throw childError;
+      const resident = one(child?.residents);
+      if (
+        !eligibleResident(resident) ||
+        String(
+          one(one(one(resident.households).local_areas).barangays)?.district_id,
+        ) !== String(user.district_id)
+      )
+        throw new Error(
+          "Child archived or outside your district. Refresh the dashboard.",
+        );
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token) throw new Error("Please log in again to send child SMS.");
       const { data, error } = await supabase.functions.invoke(
@@ -675,6 +742,7 @@ function MidwifeDashboard() {
        * Keep this inside try/catch so a lookup failure does not leave the
        * dashboard stuck in its loading state.
        */
+      await verifyDashboardAccount(user);
       if (user.district_id != null) {
         const { data: districtData, error: districtError } = await supabase
           .from("districts")
@@ -695,6 +763,7 @@ function MidwifeDashboard() {
       const { data: pregnancyData, error: pregnancyError } = await supabase
         .from("pregnant_women")
         .select("*")
+        .eq("is_archived", false)
         .order("created_at", { ascending: false });
 
       if (pregnancyError) throw pregnancyError;
@@ -725,8 +794,10 @@ function MidwifeDashboard() {
               middle_name,
               last_name,
               household_id,
+              is_archived,
               households (
                 id,
+                is_archived,
                 household_code,
                 local_area_id,
                 local_areas (
@@ -758,10 +829,12 @@ function MidwifeDashboard() {
         );
       }
 
-      let combined = allPregnancies.map((pregnancy) => ({
-        ...pregnancy,
-        resident: residentMap[String(pregnancy.resident_id)] || null,
-      }));
+      let combined = allPregnancies
+        .map((pregnancy) => ({
+          ...pregnancy,
+          resident: residentMap[String(pregnancy.resident_id)] || null,
+        }))
+        .filter((p) => eligibleResident(p.resident));
 
       /*
        * STEP 3:
@@ -900,7 +973,7 @@ function MidwifeDashboard() {
       if (districtBarangayIds.length > 0) {
         const { data: districtWorkers, error: workersError } = await supabase
           .from("users")
-          .select("id, role, barangay_id, is_active")
+          .select("id, role, barangay_id, is_active, is_retired")
           .in("role", ["bns", "bhw"])
           .in("barangay_id", districtBarangayIds);
 
@@ -908,7 +981,7 @@ function MidwifeDashboard() {
         workers = districtWorkers || [];
       }
 
-      setWorkerCount(workers.length);
+      setWorkerCount(workers.filter((w) => w.is_retired === false).length);
 
       /*
        * STEP 6:
@@ -928,7 +1001,12 @@ function MidwifeDashboard() {
           .in("bhw_id", districtBhwIds);
 
         if (reportError) throw reportError;
-        reports = reportData || [];
+        const retired = new Set(
+          workers.filter((w) => w.is_retired === true).map((w) => String(w.id)),
+        );
+        reports = (reportData || []).filter(
+          (r) => !(r.status === "draft" && retired.has(String(r.bhw_id))),
+        );
       }
 
       /*
@@ -956,6 +1034,10 @@ function MidwifeDashboard() {
       setReportCounts(nextReportCounts);
       setLastUpdated(new Date());
     } catch (error) {
+      setPregnancies([]);
+      setHomeVisits([]);
+      setSmsTarget(null);
+      setWorkerCount(0);
       console.error("Error loading midwife dashboard:", error);
 
       setErrorMessage(
@@ -3078,6 +3160,7 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
       setError("");
       setRows([]);
       try {
+        await verifyDashboardAccount(user);
         const token = sessionStorage.getItem("mchms_session_token");
         if (!token) throw new Error("Please sign in again.");
         if (!navigator.onLine)
@@ -3091,7 +3174,9 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
         if (error) throw error;
         if (!Array.isArray(data))
           throw new Error("Unexpected dashboard response.");
-        if (!cancelled) setRows(data);
+        await verifyDashboardAccount(user);
+        const eligible = await filterPostpartumRows(data);
+        if (!cancelled) setRows(eligible);
       } catch (err) {
         if (!cancelled)
           setError(err.message || "Postpartum notifications unavailable.");

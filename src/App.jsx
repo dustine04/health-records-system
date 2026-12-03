@@ -8,6 +8,7 @@ import ItDashboard from "./pages/it_admin/ItDashboard";
 import UserManagement from "./pages/it_admin/UserManagement";
 import DataExports from "./pages/it_admin/DataExports";
 import AuditLogs from "./pages/it_admin/AuditLogs";
+import ArchivedRecords from "./pages/it_admin/ArchivedRecords";
 import NurseDashboard from "./pages/NurseDashboard";
 import MidwifeDashboard from "./pages/MidwifeDashboard";
 import BnsDashboard from "./pages/BnsDashboard";
@@ -143,6 +144,14 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={["it_admin"]}>
               <AuditLogs />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dashboard/it-admin/archived-records"
+          element={
+            <ProtectedRoute allowedRoles={["it_admin"]}>
+              <ArchivedRecords />
             </ProtectedRoute>
           }
         />

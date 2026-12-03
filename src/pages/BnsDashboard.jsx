@@ -280,6 +280,61 @@ const CARD_COLORS = {
    DASHBOARD
 ========================================================= */
 
+async function verifyDashboardAccount(userId) {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, role, is_active, is_retired")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    data?.role !== "bns" ||
+    data.is_active !== true ||
+    data.is_retired !== false
+  )
+    throw new Error(
+      "Your account is inactive, retired or unavailable. Please contact your administrator.",
+    );
+}
+
+async function verifyReminderTarget(userId, recordId) {
+  await verifyDashboardAccount(userId);
+  const { data: record, error } = await supabase
+    .from("child_health_records")
+    .select("resident_id")
+    .eq("id", recordId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!record)
+    throw new Error("Patient is archived or unavailable for reminders.");
+  const { data: resident, error: residentError } = await supabase
+    .from("residents")
+    .select("household_id,is_archived")
+    .eq("id", record.resident_id)
+    .maybeSingle();
+  if (residentError) throw residentError;
+  if (resident?.is_archived !== false)
+    throw new Error("Resident is archived or unavailable.");
+  const { data: household, error: householdError } = await supabase
+    .from("households")
+    .select("local_area_id,is_archived")
+    .eq("id", resident.household_id)
+    .maybeSingle();
+  if (householdError) throw householdError;
+  if (household?.is_archived !== false)
+    throw new Error("Household is archived or unavailable.");
+  const { data: assignments, error: assignmentError } = await supabase
+    .from("worker_area_assignments")
+    .select("id")
+    .eq("worker_id", userId)
+    .eq("local_area_id", household.local_area_id)
+    .eq("is_active", true)
+    .limit(1);
+  if (assignmentError) throw assignmentError;
+  if (!assignments?.length)
+    throw new Error("Patient is outside your current assigned areas.");
+}
+
 function BnsDashboard() {
   const navigate = useNavigate();
 
@@ -357,8 +412,11 @@ function BnsDashboard() {
 
       setErrorMessage("");
       setScheduleError("");
+      setSmsTarget(null);
+      setChildSms({});
 
       try {
+        await verifyDashboardAccount(user.id);
         // 1. Load active assigned areas.
         const { data: assignments, error: assignmentError } = await supabase
           .from("worker_area_assignments")
@@ -405,7 +463,8 @@ function BnsDashboard() {
           const { data, error } = await supabase
             .from("households")
             .select("id, local_area_id")
-            .in("local_area_id", areaIds);
+            .in("local_area_id", areaIds)
+            .eq("is_archived", false);
 
           if (error) throw error;
 
@@ -423,7 +482,8 @@ function BnsDashboard() {
           const { data, error } = await supabase
             .from("residents")
             .select("id, household_id")
-            .in("household_id", householdIds);
+            .in("household_id", householdIds)
+            .eq("is_archived", false);
 
           if (error) throw error;
 
@@ -523,6 +583,16 @@ function BnsDashboard() {
           setReportCount(countError ? (reportData || []).length : count || 0);
         }
       } catch (error) {
+        setAssignedAreas([]);
+        setHouseholds([]);
+        setResidents([]);
+        setSmsTarget(null);
+        setChildren([]);
+        setGrowthRecords([]);
+        setImmunizationRecords([]);
+        setMonthlyReports([]);
+        setReportCount(0);
+        setChildSms({});
         console.error("Error loading BNS dashboard:", error);
 
         setErrorMessage(
@@ -900,7 +970,13 @@ function BnsDashboard() {
   }, []);
 
   useEffect(() => {
-    if (!loading && !scheduleError && appointments.length) {
+    if (
+      !loading &&
+      !refreshing &&
+      !errorMessage &&
+      !scheduleError &&
+      appointments.length
+    ) {
       const ids = [
         ...new Set(
           appointments
@@ -910,10 +986,32 @@ function BnsDashboard() {
       ];
       void loadChildSms(ids);
     }
-  }, [loading, scheduleError, appointments, loadChildSms]);
+  }, [
+    loading,
+    refreshing,
+    errorMessage,
+    scheduleError,
+    appointments,
+    loadChildSms,
+  ]);
 
   async function sendChildSms() {
-    if (!smsTarget || !guardianConfirmed || smsSending || !navigator.onLine)
+    if (
+      !smsTarget ||
+      !guardianConfirmed ||
+      smsSending ||
+      !navigator.onLine ||
+      loading ||
+      refreshing ||
+      errorMessage ||
+      scheduleError ||
+      !appointments.some(
+        (a) =>
+          a.id === smsTarget.id &&
+          a.nextVisitDate === smsTarget.nextVisitDate &&
+          a.status === "missed",
+      )
+    )
       return;
     const token = sessionStorage.getItem("mchms_session_token");
     if (!token) {
@@ -924,6 +1022,7 @@ function BnsDashboard() {
     setSmsError("");
     setSmsNotice("");
     try {
+      await verifyReminderTarget(user?.id, smsTarget.childId);
       const { data, error } = await supabase.functions.invoke(
         "mchms-child-sms",
         {
