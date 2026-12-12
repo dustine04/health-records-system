@@ -135,6 +135,31 @@ const SECTIONS = {
     },
     date: "deworming_date",
   },
+  sick: {
+    label: "Sick Child Consultation & Management",
+    icon: Activity,
+    table: "child_sick_consultations",
+    fields: {
+      consultation_date: "date",
+      diagnosis: "select",
+      other_diagnosis: "text",
+      vitamin_a_given: "boolean",
+      vitamin_a_dosage: "text",
+      ors_given: "boolean",
+      zinc_given: "boolean",
+      referral: "textarea",
+      notes: "textarea",
+    },
+    defaults: {
+      vitamin_a_given: false,
+      ors_given: false,
+      zinc_given: false,
+    },
+    options: {
+      diagnosis: ["Diarrhea", "Pneumonia", "Other"],
+    },
+    date: "consultation_date",
+  },
   followup: {
     label: "SOAP / Follow-up",
     icon: ClipboardList,
@@ -253,6 +278,10 @@ export default function MidwifeChildMonitoring() {
   const [draftMessage, setDraftMessage] = useState("");
   const draftRef = useRef(null);
   const [busyId, setBusyId] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const deleteLock = useRef(false);
   const [childSms, setChildSms] = useState({});
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsSending, setSmsSending] = useState(false);
@@ -296,6 +325,10 @@ export default function MidwifeChildMonitoring() {
       );
       // Refresh current child after synchronization; otherwise cached values may be stale.
       await loadChildren();
+      if (selected) {
+        await loadRecords(selected);
+        await loadChildSms(selected.health_record.id);
+      }
     } catch (e) {
       setError(
         `Sync stopped: ${e.message}. Unsynchronized changes remain on this device.`,
@@ -570,7 +603,9 @@ export default function MidwifeChildMonitoring() {
       for (const group of chunks(residentIds)) {
         const { data, error: e } = await supabase
           .from("child_health_records")
-          .select("id,resident_id,date_of_registration,document_record_no")
+          .select(
+            "id,resident_id,date_of_registration,document_record_no,is_archived",
+          )
           .in("resident_id", group);
         if (e) throw e;
         healthRecords.push(...(data || []));
@@ -862,7 +897,9 @@ export default function MidwifeChildMonitoring() {
     const initial = Object.fromEntries(
       Object.entries(cfg.fields).map(([field, type]) => [
         field,
-        record?.[field] ?? (type === "boolean" ? false : ""),
+        record?.[field] ??
+          cfg.defaults?.[field] ??
+          (type === "boolean" ? false : ""),
       ]),
     );
     const recordKey = record?.id || "new";
@@ -980,6 +1017,10 @@ export default function MidwifeChildMonitoring() {
       alert("Next visit cannot be before the recorded visit date.");
       return;
     }
+    if (section === "sick" && !String(form.diagnosis || "").trim()) {
+      alert("Please enter the diagnosis.");
+      return;
+    }
     const data = {
       child_health_record_id: selected.health_record.id,
       updated_at: new Date().toISOString(),
@@ -997,8 +1038,59 @@ export default function MidwifeChildMonitoring() {
                 ? value.trim()
                 : value;
     }
+    if (section === "sick") {
+      data.consultation_type = "Sick child consultation";
+      data.diagnosis = String(form.diagnosis || "").trim();
+      data.other_diagnosis =
+        data.diagnosis === "Other"
+          ? String(form.other_diagnosis || "").trim() || null
+          : null;
+      data.vitamin_a_given = Boolean(form.vitamin_a_given);
+      data.ors_given = Boolean(form.ors_given);
+      data.zinc_given = Boolean(form.zinc_given);
+      data.created_by = editing?.created_by ?? user.id;
+    }
     setSaving(true);
     try {
+      if (section === "sick") {
+        if (!navigator.onLine) {
+          throw new Error(
+            "Sick-child consultation records require an internet connection. Other monitoring sections remain available offline.",
+          );
+        }
+        await verifyChildMonitoringScope(user, selected.health_record.id);
+        const query = editing?.id
+          ? supabase
+              .from("child_sick_consultations")
+              .update(data)
+              .eq("id", editing.id)
+              .eq("child_health_record_id", selected.health_record.id)
+          : supabase.from("child_sick_consultations").insert(data);
+        const { data: savedRows, error: sickSaveError } =
+          await query.select("*");
+        if (sickSaveError) throw sickSaveError;
+        const saved = savedRows?.[0] || { ...data, id: editing?.id };
+        const nextRecords = {
+          ...records,
+          sick: editing?.id
+            ? (records.sick || []).map((row) =>
+                String(row.id) === String(editing.id) ? saved : row,
+              )
+            : [saved, ...(records.sick || [])],
+        };
+        setRecords(nextRecords);
+        await writeChildMonitoringCache(
+          user,
+          "records",
+          selected.health_record.id,
+          nextRecords,
+        );
+        await clearDraft();
+        setFormOpen(false);
+        setEditing(null);
+        await loadRecords(selected);
+        return;
+      }
       const operation = {
         table: cfg.table,
         section,
@@ -1040,47 +1132,101 @@ export default function MidwifeChildMonitoring() {
       setSaving(false);
     }
   };
-  const remove = async (record) => {
-    if (!monitorableChild(selected)) return;
+  const remove = (record) => {
     if (
-      (isNurse && !authorized) ||
-      !window.confirm("Delete this monitoring record? This cannot be undone.")
+      !isMidwife ||
+      !monitorableChild(selected) ||
+      !navigator.onLine ||
+      syncing ||
+      saving ||
+      smsSending ||
+      loadingRecords ||
+      String(record.id).startsWith("pending-")
     )
       return;
-    const cfg = SECTIONS[section];
-    if (String(record.id).startsWith("pending-")) {
-      alert(
-        "This is a locally queued new record. Synchronize it before deleting or editing it.",
-      );
+    setDeleteReason("");
+    setDeleteConfirmation("");
+    setDeleteTarget({ record, section, child: selected });
+  };
+  const confirmDelete = async () => {
+    if (
+      !isMidwife ||
+      !deleteTarget ||
+      deleteLock.current ||
+      !navigator.onLine ||
+      syncing ||
+      saving ||
+      smsSending ||
+      deleteConfirmation !== "DELETE" ||
+      deleteReason.trim().length < 10 ||
+      deleteReason.trim().length > 500
+    )
       return;
-    }
+    const { record, section: targetSection, child } = deleteTarget;
+    const childId = child.health_record.id;
+    deleteLock.current = true;
     setBusyId(record.id);
+    let committed = false;
     try {
-      await queueChildMonitoringChange(user, {
-        table: cfg.table,
-        section,
-        method: "delete",
-        rowId: record.id,
-        childHealthRecordId: selected.health_record.id,
-      });
-      const nextRecords = {
-        ...records,
-        [section]: (records[section] || []).filter((r) => r.id !== record.id),
-      };
-      setRecords(nextRecords);
-      await writeChildMonitoringCache(
-        user,
-        "records",
-        selected.health_record.id,
-        nextRecords,
-      );
-      await refreshPending();
-      setError(
-        "Deletion queued. It will take effect on the server after synchronization.",
-      );
+      await verifyChildMonitoringScope(user, childId);
+      if (
+        (await pendingChildMonitoringChanges(user)).some(
+          (x) => String(x.childHealthRecordId) === String(childId),
+        )
+      )
+        throw new Error("Synchronize pending changes for this child first.");
+      let deletionMessage = "Monitoring record deleted.";
+      if (targetSection === "sick") {
+        const { data, error } = await supabase
+          .from("child_sick_consultations")
+          .delete()
+          .eq("id", record.id)
+          .eq("child_health_record_id", childId)
+          .select("id")
+          .maybeSingle();
+        if (error) throw error;
+        if (!data?.id)
+          throw new Error("Deletion was not confirmed by the database.");
+        deletionMessage = "Sick-child consultation record deleted.";
+      } else {
+        const token = sessionStorage.getItem("mchms_session_token");
+        if (!token) throw new Error("Sign in again.");
+        const { data, error } = await supabase.rpc(
+          "mchms_child_monitoring_delete",
+          {
+            p_token: token,
+            p_child_id: childId,
+            p_section: targetSection,
+            p_record_id: record.id,
+            p_reason: deleteReason.trim(),
+            p_confirmation: deleteConfirmation,
+          },
+        );
+        if (error) throw error;
+        if (!data?.success) throw new Error("Deletion not confirmed.");
+        deletionMessage = `Monitoring record deleted. ${data.sms_count} associated SMS log(s) removed.`;
+      }
+      committed = true;
+      setDeleteTarget(null);
+      setSmsTarget(null);
+      setRecords((old) => ({
+        ...old,
+        [targetSection]: (old[targetSection] || []).filter(
+          (r) => String(r.id) !== String(record.id),
+        ),
+      }));
+      await deleteChildMonitoringDraft(user, childId, targetSection, record.id);
+      await loadRecords(child);
+      await loadChildSms(childId);
+      alert(deletionMessage);
     } catch (e) {
-      alert(`Unable to queue deletion: ${e.message}`);
+      alert(
+        committed
+          ? "Deletion committed. Refresh records before continuing."
+          : e.message || "Deletion failed.",
+      );
     } finally {
+      deleteLock.current = false;
       setBusyId(null);
     }
   };
@@ -1613,14 +1759,24 @@ export default function MidwifeChildMonitoring() {
                             >
                               <Pencil size={16} />
                             </button>
-                            <button
-                              disabled={busyId === r.id}
-                              onClick={() => remove(r)}
-                              title="Delete"
-                              className="rounded-lg p-2 text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            {isMidwife && (
+                              <button
+                                disabled={
+                                  !online ||
+                                  busyId !== null ||
+                                  syncing ||
+                                  saving ||
+                                  smsSending ||
+                                  loadingRecords ||
+                                  String(r.id).startsWith("pending-")
+                                }
+                                onClick={() => remove(r)}
+                                title="Delete"
+                                className="rounded-lg p-2 text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1665,6 +1821,57 @@ export default function MidwifeChildMonitoring() {
         </div>
       )}
 
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 space-y-4">
+            <h2 className="font-bold text-red-700">Delete monitoring record</h2>
+            <p className="text-sm">
+              Permanently delete this record and any associated SMS logs. Sent
+              messages cannot be recalled.
+            </p>
+            <label className="block text-sm">
+              Reason (10–500 characters)
+              <textarea
+                className={baseInput}
+                maxLength={500}
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                disabled={busyId !== null}
+              />
+            </label>
+            <label className="block text-sm">
+              Type DELETE to confirm
+              <input
+                className={baseInput}
+                value={deleteConfirmation}
+                onChange={(e) => setDeleteConfirmation(e.target.value)}
+                disabled={busyId !== null}
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                disabled={busyId !== null}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded border px-3 py-2"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={
+                  !online ||
+                  busyId !== null ||
+                  deleteConfirmation !== "DELETE" ||
+                  deleteReason.trim().length < 10
+                }
+                onClick={confirmDelete}
+                className="rounded bg-red-700 px-3 py-2 text-white disabled:opacity-40"
+              >
+                {busyId !== null ? "Deleting..." : "Delete permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {smsTarget && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
           <div
@@ -1832,6 +2039,23 @@ export default function MidwifeChildMonitoring() {
                     >
                       <option value="false">No</option>
                       <option value="true">Yes</option>
+                    </select>
+                  ) : type === "select" ? (
+                    <select
+                      className={baseInput}
+                      value={form[key] ?? ""}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, [key]: e.target.value }))
+                      }
+                    >
+                      <option value="">
+                        Select {label(key).toLowerCase()}
+                      </option>
+                      {(sectionCfg.options?.[key] || []).map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
                     </select>
                   ) : type === "textarea" ? (
                     <textarea

@@ -97,6 +97,33 @@ const emptyAncForm = {
   gestational_age_weeks: "",
   birth_plan: "",
 
+  // Structured FHSIS 2026 B1 maternal assessment fields.
+  maternal_assessment_id: null,
+  height_cm: "",
+  bmi: "",
+  bmi_category: "",
+  td_dose_number: "",
+  td_dose_date: "",
+  iron_folic_acid_tablets: "",
+  calcium_given: false,
+  calcium_tablets: "",
+  iodine_supplement_given: false,
+  deworming_given: false,
+  deworming_date: "",
+  deworming_medicine: "",
+  syphilis_screening_status: "",
+  syphilis_screening_date: "",
+  hepatitis_b_screening_status: "",
+  hepatitis_b_screening_date: "",
+  hiv_screening_status: "",
+  hiv_screening_date: "",
+  cbc_done: false,
+  cbc_date: "",
+  anemia_status: "",
+  gestational_diabetes_screened: false,
+  gestational_diabetes_screening_date: "",
+  gestational_diabetes_result: "",
+
   vaginal_bleeding: false,
   severe_headache: false,
   blurred_vision: false,
@@ -226,6 +253,150 @@ const textAreaFields = [
 ];
 
 const assessmentFieldNames = new Set(textAreaFields.map(([field]) => field));
+
+const maternalAssessmentFieldNames = new Set([
+  "maternal_assessment_id",
+  "iron_folate_given",
+  "height_cm",
+  "bmi",
+  "bmi_category",
+  "td_dose_number",
+  "td_dose_date",
+  "iron_folic_acid_tablets",
+  "calcium_given",
+  "calcium_tablets",
+  "iodine_supplement_given",
+  "deworming_given",
+  "deworming_date",
+  "deworming_medicine",
+  "syphilis_screening_status",
+  "syphilis_screening_date",
+  "hepatitis_b_screening_status",
+  "hepatitis_b_screening_date",
+  "hiv_screening_status",
+  "hiv_screening_date",
+  "cbc_done",
+  "cbc_date",
+  "anemia_status",
+  "gestational_diabetes_screened",
+  "gestational_diabetes_screening_date",
+  "gestational_diabetes_result",
+]);
+
+const getBmiCategory = (bmi) => {
+  const value = Number(bmi);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value < 18.5) return "underweight";
+  if (value < 25) return "normal";
+  if (value < 30) return "overweight";
+  return "obese";
+};
+
+const buildMaternalAssessmentPayload = (form, pregnancyId, visitId, userId) => {
+  const gestationalWeeks = Number(form.gestational_age_weeks);
+  const trimester =
+    Number.isFinite(gestationalWeeks) && gestationalWeeks > 0
+      ? gestationalWeeks <= 13
+        ? 1
+        : gestationalWeeks <= 27
+          ? 2
+          : 3
+      : null;
+
+  const weight = Number(form.weight_kg);
+  const height = Number(form.height_cm);
+  const calculatedBmi =
+    Number.isFinite(weight) &&
+    weight > 0 &&
+    Number.isFinite(height) &&
+    height > 0
+      ? Number((weight / (height / 100) ** 2).toFixed(2))
+      : null;
+
+  const hasData = [
+    // Weight is a maternal-assessment value too. Include it so a valid
+    // weight-only assessment is not silently skipped.
+    form.weight_kg,
+    form.height_cm,
+    form.td_dose_number,
+    form.td_dose_date,
+    form.iron_folate_given,
+    form.iron_folic_acid_tablets,
+    form.calcium_given,
+    form.calcium_tablets,
+    form.iodine_supplement_given,
+    form.deworming_given,
+    form.deworming_date,
+    form.deworming_medicine,
+    form.syphilis_screening_status,
+    form.syphilis_screening_date,
+    form.hepatitis_b_screening_status,
+    form.hepatitis_b_screening_date,
+    form.hiv_screening_status,
+    form.hiv_screening_date,
+    form.cbc_done,
+    form.cbc_date,
+    form.hemoglobin,
+    form.anemia_status,
+    form.gestational_diabetes_screened,
+    form.gestational_diabetes_screening_date,
+    form.gestational_diabetes_result,
+  ].some(
+    (value) =>
+      value !== "" && value !== null && value !== undefined && value !== false,
+  );
+
+  if (!hasData) return null;
+
+  const toNumberOrNull = (value) =>
+    value === "" || value === null || value === undefined
+      ? null
+      : Number(value);
+  const toTextOrNull = (value) =>
+    value === "" || value === null || value === undefined ? null : value;
+
+  return {
+    pregnant_woman_id: pregnancyId,
+    pregnant_woman_visit_id: visitId,
+    assessment_date: form.visit_date,
+    trimester,
+    weight_kg: toNumberOrNull(form.weight_kg),
+    height_cm: toNumberOrNull(form.height_cm),
+    bmi: calculatedBmi ?? toNumberOrNull(form.bmi),
+    bmi_category: calculatedBmi
+      ? getBmiCategory(calculatedBmi)
+      : toTextOrNull(form.bmi_category),
+    td_dose_number: toNumberOrNull(form.td_dose_number),
+    td_dose_date: toTextOrNull(form.td_dose_date),
+    iron_folic_acid_given: Boolean(form.iron_folate_given),
+    iron_folic_acid_tablets: toNumberOrNull(form.iron_folic_acid_tablets),
+    calcium_given: Boolean(form.calcium_given),
+    calcium_tablets: toNumberOrNull(form.calcium_tablets),
+    iodine_supplement_given: Boolean(form.iodine_supplement_given),
+    deworming_given: Boolean(form.deworming_given),
+    deworming_date: toTextOrNull(form.deworming_date),
+    deworming_medicine: toTextOrNull(form.deworming_medicine),
+    syphilis_screening_status: toTextOrNull(form.syphilis_screening_status),
+    syphilis_screening_date: toTextOrNull(form.syphilis_screening_date),
+    hepatitis_b_screening_status: toTextOrNull(
+      form.hepatitis_b_screening_status,
+    ),
+    hepatitis_b_screening_date: toTextOrNull(form.hepatitis_b_screening_date),
+    hiv_screening_status: toTextOrNull(form.hiv_screening_status),
+    hiv_screening_date: toTextOrNull(form.hiv_screening_date),
+    cbc_done: Boolean(form.cbc_done),
+    cbc_date: toTextOrNull(form.cbc_date),
+    hemoglobin_g_dl: toNumberOrNull(form.hemoglobin),
+    anemia_status: toTextOrNull(form.anemia_status),
+    gestational_diabetes_screened: Boolean(form.gestational_diabetes_screened),
+    gestational_diabetes_screening_date: toTextOrNull(
+      form.gestational_diabetes_screening_date,
+    ),
+    gestational_diabetes_result: toTextOrNull(form.gestational_diabetes_result),
+    recorded_by: userId,
+    updated_at: new Date().toISOString(),
+  };
+};
 
 /*
  * Built-in assessment template library.
@@ -595,6 +766,16 @@ export default function PregnancyMonitoring() {
     place_of_delivery: "",
     facility_name: "",
     attended_by: "",
+    maternal_delivery_id: null,
+    delivery_setting: "",
+    facility_sector: "",
+    delivery_attendant: "",
+    attendant_category: "",
+    mode_of_delivery: "",
+    delivery_gestational_age_weeks: "",
+    delivery_complications: "",
+    delivery_remarks: "",
+    birth_outcomes: [],
   });
 
   const [activeDraftKey, setActiveDraftKey] = useState(null);
@@ -1094,6 +1275,8 @@ export default function PregnancyMonitoring() {
     (pregnancy) => {
       const matches = smsLogs.filter(
         (log) =>
+          log.anc_visit_id != null &&
+          String(log.anc_visit_id) === String(pregnancy.latest_anc_visit?.id) &&
           String(log.pregnant_woman_id) === String(pregnancy.id) &&
           String(log.scheduled_date).slice(0, 10) ===
             String(pregnancy.next_visit_date).slice(0, 10),
@@ -1545,7 +1728,7 @@ export default function PregnancyMonitoring() {
     setAncModal(true);
   };
 
-  const openEditAnc = (visit) => {
+  const openEditAnc = async (visit) => {
     if (!monitorable(selectedPregnancy)) return;
     setIntake(null);
     setEditingAnc(visit);
@@ -1555,6 +1738,7 @@ export default function PregnancyMonitoring() {
     Object.keys(form).forEach((key) => {
       if (
         !assessmentFieldNames.has(key) &&
+        !maternalAssessmentFieldNames.has(key) &&
         visit[key] !== undefined &&
         visit[key] !== null
       ) {
@@ -1567,17 +1751,70 @@ export default function PregnancyMonitoring() {
      * Also preserve older rows that used separate assessment columns.
      */
     const parsedAssessment = parseOverallAssessment(visit.overall_assessment);
-
     Object.assign(form, parsedAssessment);
 
     textAreaFields.forEach(([field]) => {
-      if (!form[field] && visit[field]) {
-        form[field] = visit[field];
-      }
+      if (!form[field] && visit[field]) form[field] = visit[field];
     });
 
-    // Recalculate from the pregnancy's LMP and this visit's date,
-    // rather than relying on a manually entered or stale saved value.
+    // Load the structured FHSIS B1 assessment linked to this ANC visit.
+    if (navigator.onLine) {
+      const { data: maternalAssessment, error } = await supabase
+        .from("maternal_assessments")
+        .select("*")
+        .eq("pregnant_woman_visit_id", visit.id)
+        .maybeSingle();
+
+      if (error) {
+        console.error("Unable to load maternal assessment:", error);
+        alert(
+          "The ANC visit loaded, but its FHSIS maternal assessment could not be retrieved: " +
+            error.message,
+        );
+      } else if (maternalAssessment) {
+        form.maternal_assessment_id = maternalAssessment.id;
+        form.height_cm = maternalAssessment.height_cm ?? "";
+        form.bmi = maternalAssessment.bmi ?? "";
+        form.bmi_category = maternalAssessment.bmi_category ?? "";
+        form.td_dose_number = maternalAssessment.td_dose_number ?? "";
+        form.td_dose_date = maternalAssessment.td_dose_date ?? "";
+        form.iron_folate_given =
+          maternalAssessment.iron_folic_acid_given ?? form.iron_folate_given;
+        form.iron_folic_acid_tablets =
+          maternalAssessment.iron_folic_acid_tablets ?? "";
+        form.calcium_given = maternalAssessment.calcium_given ?? false;
+        form.calcium_tablets = maternalAssessment.calcium_tablets ?? "";
+        form.iodine_supplement_given =
+          maternalAssessment.iodine_supplement_given ?? false;
+        form.deworming_given = maternalAssessment.deworming_given ?? false;
+        form.deworming_date = maternalAssessment.deworming_date ?? "";
+        form.deworming_medicine = maternalAssessment.deworming_medicine ?? "";
+        form.syphilis_screening_status =
+          maternalAssessment.syphilis_screening_status ?? "";
+        form.syphilis_screening_date =
+          maternalAssessment.syphilis_screening_date ?? "";
+        form.hepatitis_b_screening_status =
+          maternalAssessment.hepatitis_b_screening_status ?? "";
+        form.hepatitis_b_screening_date =
+          maternalAssessment.hepatitis_b_screening_date ?? "";
+        form.hiv_screening_status =
+          maternalAssessment.hiv_screening_status ?? "";
+        form.hiv_screening_date = maternalAssessment.hiv_screening_date ?? "";
+        form.cbc_done = maternalAssessment.cbc_done ?? false;
+        form.cbc_date = maternalAssessment.cbc_date ?? "";
+        form.hemoglobin =
+          maternalAssessment.hemoglobin_g_dl ?? form.hemoglobin ?? "";
+        form.anemia_status = maternalAssessment.anemia_status ?? "";
+        form.gestational_diabetes_screened =
+          maternalAssessment.gestational_diabetes_screened ?? false;
+        form.gestational_diabetes_screening_date =
+          maternalAssessment.gestational_diabetes_screening_date ?? "";
+        form.gestational_diabetes_result =
+          maternalAssessment.gestational_diabetes_result ?? "";
+      }
+    }
+
+    // Recalculate from the pregnancy's LMP and this visit's date.
     const gestationalAge = calculateGestationalAge(
       selectedPregnancy?.lmp,
       form.visit_date,
@@ -1605,6 +1842,23 @@ export default function PregnancyMonitoring() {
           gestationalAge && gestationalAge.totalDays >= 0
             ? String(gestationalAge.weeks)
             : "";
+      }
+
+      if (field === "height_cm" || field === "weight_kg") {
+        const height = Number(next.height_cm);
+        const weight = Number(next.weight_kg);
+        if (
+          Number.isFinite(height) &&
+          height > 0 &&
+          Number.isFinite(weight) &&
+          weight > 0
+        ) {
+          next.bmi = (weight / (height / 100) ** 2).toFixed(2);
+          next.bmi_category = getBmiCategory(next.bmi);
+        } else {
+          next.bmi = "";
+          next.bmi_category = "";
+        }
       }
 
       return next;
@@ -1671,7 +1925,11 @@ export default function PregnancyMonitoring() {
          * Do not send assessment fields as separate Supabase columns.
          * They are combined into overall_assessment below.
          */
-        if (assessmentFieldNames.has(field)) return;
+        if (
+          assessmentFieldNames.has(field) ||
+          maternalAssessmentFieldNames.has(field)
+        )
+          return;
 
         let value = ancForm[field];
 
@@ -1710,6 +1968,25 @@ export default function PregnancyMonitoring() {
           payload,
           editingAnc ? "Update ANC visit" : "Add ANC visit",
         );
+
+        if (editingAnc) {
+          const maternalPayload = buildMaternalAssessmentPayload(
+            ancForm,
+            selectedPregnancy.id,
+            editingAnc.id,
+            user?.id,
+          );
+          if (maternalPayload) {
+            await queueClinicalOffline(
+              "maternal_assessments",
+              ancForm.maternal_assessment_id ? "update" : "insert",
+              selectedPregnancy.id,
+              ancForm.maternal_assessment_id ?? null,
+              maternalPayload,
+              "Save FHSIS B1 maternal assessment",
+            );
+          }
+        }
         await clearSavedDraft();
         setAncModal(false);
         setEditingAnc(null);
@@ -1735,6 +2012,63 @@ export default function PregnancyMonitoring() {
 
       if (result.error) throw result.error;
       if (!result.data?.id) throw new Error("ANC save was not confirmed.");
+
+      const savedVisitId = result.data.id;
+      const maternalPayload = buildMaternalAssessmentPayload(
+        ancForm,
+        selectedPregnancy.id,
+        savedVisitId,
+        user?.id,
+      );
+
+      let maternalAssessmentSaveWarning = "";
+      if (maternalPayload) {
+        try {
+          let existingAssessmentId = ancForm.maternal_assessment_id;
+
+          if (!existingAssessmentId) {
+            const { data: existingAssessment, error: lookupError } =
+              await supabase
+                .from("maternal_assessments")
+                .select("id")
+                .eq("pregnant_woman_visit_id", savedVisitId)
+                .maybeSingle();
+
+            if (lookupError) throw lookupError;
+            existingAssessmentId = existingAssessment?.id ?? null;
+          }
+
+          let maternalResult;
+          if (existingAssessmentId) {
+            maternalResult = await supabase
+              .from("maternal_assessments")
+              .update(maternalPayload)
+              .eq("id", existingAssessmentId)
+              .select("id")
+              .single();
+          } else {
+            maternalResult = await supabase
+              .from("maternal_assessments")
+              .insert(maternalPayload)
+              .select("id")
+              .single();
+          }
+
+          if (maternalResult.error) throw maternalResult.error;
+          if (!maternalResult.data?.id) {
+            throw new Error("Maternal assessment save was not confirmed.");
+          }
+        } catch (maternalError) {
+          console.error(
+            "FHSIS B1 maternal assessment save failed:",
+            maternalError,
+          );
+          maternalAssessmentSaveWarning =
+            " The ANC visit was saved, but the FHSIS B1 maternal assessment could not be saved. Please edit this ANC visit and save the maternal assessment again. " +
+            (maternalError.message || "");
+        }
+      }
+
       const audited = await recordPregnancyAudit(user, {
         action: editingAnc ? "anc_visit_updated" : "anc_visit_created",
         entityType: "pregnant_woman_visits",
@@ -1764,9 +2098,9 @@ export default function PregnancyMonitoring() {
       await loadPregnancies();
 
       alert(
-        editingAnc
+        (editingAnc
           ? "ANC visit updated successfully."
-          : "ANC visit added successfully.",
+          : "ANC visit added successfully.") + maternalAssessmentSaveWarning,
       );
     } catch (error) {
       console.error("Error saving ANC:", error);
@@ -1776,50 +2110,88 @@ export default function PregnancyMonitoring() {
     }
   };
 
-  const deleteAnc = async (visit) => {
-    if (!window.confirm(`Delete ANC Visit #${visit.visit_number}?`)) return;
-
+  const deleteAncLock = useRef(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteMode, setDeleteMode] = useState("assessment_only");
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const deleteAnc = (visit) => {
+    if (
+      user?.role !== "midwife" ||
+      saving ||
+      syncing ||
+      !navigator.onLine ||
+      !monitorable(selectedPregnancy)
+    )
+      return;
+    setDeleteTarget({ visit, pregnancy: selectedPregnancy });
+    setDeleteMode("assessment_only");
+    setDeleteReason("");
+    setDeleteConfirmation("");
+    setDeleteError("");
+  };
+  const executeAncDelete = async () => {
+    if (
+      !deleteTarget ||
+      deleteAncLock.current ||
+      saving ||
+      syncing ||
+      !navigator.onLine ||
+      user?.role !== "midwife" ||
+      deleteConfirmation !== "DELETE" ||
+      deleteReason.trim().length < 10 ||
+      deleteReason.trim().length > 500
+    )
+      return;
+    const { visit, pregnancy } = deleteTarget;
+    deleteAncLock.current = true;
+    setSaving(true);
+    setDeleteError("");
+    let deleted = false;
     try {
-      if (!monitorable(selectedPregnancy))
-        throw new Error("Pregnancy is archived or unavailable.");
-      if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
-      if (!navigator.onLine) {
-        await queueClinicalOffline(
-          "pregnant_woman_visits",
-          "delete",
-          selectedPregnancy.id,
-          visit.id,
-          null,
-          `Delete ANC visit #${visit.visit_number}`,
-        );
-        return;
-      }
-      const { error } = await supabase
-        .from("pregnant_woman_visits")
-        .delete()
-        .eq("id", visit.id)
-        .select("id")
-        .single();
-
-      if (error) throw error;
-      const audited = await recordPregnancyAudit(user, {
-        action: "anc_visit_deleted",
-        entityType: "pregnant_woman_visits",
-        entityId: visit.id,
-        details: {
-          pregnant_woman_id: selectedPregnancy.id,
-          visit_number: visit.visit_number,
-        },
+      await verifyMonitorable(pregnancy.id);
+      if (
+        (await pendingPregnancyChanges(user)).some(
+          (item) => String(item.pregnancyId) === String(pregnancy.id),
+        )
+      )
+        throw new Error("Synchronize pending changes first.");
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Please sign in again.");
+      const { data, error } = await supabase.rpc("mchms_anc_delete", {
+        p_token: token,
+        p_pregnancy_id: pregnancy.id,
+        p_visit_id: visit.id,
+        p_mode: deleteMode,
+        p_reason: deleteReason.trim(),
+        p_confirmation: deleteConfirmation,
       });
-      if (!audited) notifyAuditFailure();
-
-      await openPregnancy(selectedPregnancy);
+      if (error) throw error;
+      if (!data?.success)
+        throw new Error("Deletion not confirmed. Refresh before retrying.");
+      deleted = true;
+      setDeleteTarget(null);
+      setAncVisits((previous) =>
+        previous.filter((row) => String(row.id) !== String(visit.id)),
+      );
+      setIntakeRefresh((value) => value + 1);
+      await openPregnancy(pregnancy);
       await loadPregnancies();
-
-      alert("ANC visit deleted.");
+      alert("ANC visit deleted. SMS history retained.");
     } catch (error) {
-      console.error(error);
-      alert(error.message || "Failed to delete ANC visit.");
+      if (deleted)
+        alert("Deletion completed. Refresh the page to update records.");
+      else
+        setDeleteError(
+          error.code === "23503"
+            ? "Related records prevent deletion. Contact IT."
+            : error.message ||
+                "Deletion not confirmed. Refresh before retrying.",
+        );
+    } finally {
+      deleteAncLock.current = false;
+      setSaving(false);
     }
   };
 
@@ -1920,17 +2292,103 @@ export default function PregnancyMonitoring() {
      SAVE PREGNANCY OUTCOME
   ========================================================= */
 
-  const openOutcomeModal = () => {
+  const openOutcomeModal = async () => {
     if (!monitorable(selectedPregnancy)) return;
+    const legacyOutcome = String(selectedPregnancy.pregnancy_outcome || "")
+      .toLowerCase()
+      .replace(/[ -]+/g, "_");
+    const normalizedOutcome =
+      {
+        live_birth: "live_birth",
+        livebirth: "live_birth",
+        liveborn: "live_birth",
+        stillborn: "stillbirth",
+        stillbirth: "stillbirth",
+        miscarriage: "miscarriage",
+        abortion: "abortion",
+        ectopic: "ectopic",
+        other: "other",
+        unknown: "unknown",
+      }[legacyOutcome] || "";
     const initialForm = {
       status: selectedPregnancy.status || "active",
-      pregnancy_outcome: selectedPregnancy.pregnancy_outcome || "",
+      pregnancy_outcome: normalizedOutcome,
       birth_status: selectedPregnancy.birth_status || "",
       date_of_delivery: selectedPregnancy.date_of_delivery || "",
       place_of_delivery: selectedPregnancy.place_of_delivery || "",
       facility_name: selectedPregnancy.facility_name || "",
       attended_by: selectedPregnancy.attended_by || "",
+      maternal_delivery_id: null,
+      delivery_setting: "",
+      facility_sector: "",
+      delivery_attendant: selectedPregnancy.attended_by || "",
+      attendant_category: "",
+      mode_of_delivery: "",
+      delivery_gestational_age_weeks: "",
+      delivery_complications: "",
+      delivery_remarks: "",
+      birth_outcomes: [],
     };
+
+    // Load B2 delivery and newborn records before opening the editor.
+    if (navigator.onLine) {
+      try {
+        const { data: delivery, error: deliveryError } = await supabase
+          .from("maternal_deliveries")
+          .select("*")
+          .eq("pregnant_woman_id", selectedPregnancy.id)
+          .maybeSingle();
+        if (deliveryError) throw deliveryError;
+        if (delivery) {
+          Object.assign(initialForm, {
+            maternal_delivery_id: delivery.id,
+            date_of_delivery:
+              delivery.delivery_date || initialForm.date_of_delivery,
+            place_of_delivery:
+              delivery.place_of_delivery || initialForm.place_of_delivery,
+            facility_name: delivery.facility_name || initialForm.facility_name,
+            delivery_setting: delivery.delivery_setting || "",
+            facility_sector: delivery.facility_sector || "",
+            delivery_attendant:
+              delivery.delivery_attendant || initialForm.attended_by,
+            attendant_category: delivery.attendant_category || "",
+            mode_of_delivery: delivery.mode_of_delivery || "",
+            delivery_gestational_age_weeks:
+              delivery.gestational_age_weeks ?? "",
+            pregnancy_outcome:
+              delivery.pregnancy_outcome || initialForm.pregnancy_outcome,
+            delivery_complications: delivery.complications || "",
+            delivery_remarks: delivery.remarks || "",
+          });
+          const { data: babies, error: babiesError } = await supabase
+            .from("maternal_birth_outcomes")
+            .select("*")
+            .eq("maternal_delivery_id", delivery.id)
+            .order("birth_order", { ascending: true });
+          if (babiesError) throw babiesError;
+          initialForm.birth_outcomes = (babies || []).map((baby) => ({
+            id: baby.id,
+            child_health_record_id: baby.child_health_record_id ?? "",
+            birth_order: baby.birth_order ?? "",
+            outcome: baby.outcome || "liveborn",
+            sex: baby.sex || "",
+            birth_weight_kg: baby.birth_weight_kg ?? "",
+            gestational_age_weeks: baby.gestational_age_weeks ?? "",
+            term_status: baby.term_status || "",
+            newborn_status: baby.newborn_status || "",
+            remarks: baby.remarks || "",
+          }));
+        }
+      } catch (error) {
+        console.error("Unable to load FHSIS B2 delivery details:", error);
+        alert(
+          "The pregnancy outcome editor could not load the saved FHSIS delivery details: " +
+            error.message,
+        );
+        return;
+      }
+    }
+
     const key = pregnancyDraftKey(
       user,
       selectedPregnancy.id,
@@ -1944,11 +2402,18 @@ export default function PregnancyMonitoring() {
   const saveOutcome = async (event) => {
     event.preventDefault();
     if (!monitorable(selectedPregnancy)) return;
+    const closed = pregnancyClosed(outcomeForm);
     if (
-      pregnancyClosed(outcomeForm) &&
+      closed &&
       (!outcomeForm.date_of_delivery || outcomeForm.date_of_delivery > today())
     ) {
       alert("Enter a valid pregnancy completion date.");
+      return;
+    }
+    if (closed && !navigator.onLine) {
+      alert(
+        "Connect to the internet to save FHSIS B2 delivery and newborn records. Your existing offline pregnancy-status workflow is still available for non-delivery status changes.",
+      );
       return;
     }
 
@@ -1958,44 +2423,156 @@ export default function PregnancyMonitoring() {
       if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       setSaving(true);
 
+      const legacyPayload = {
+        status: outcomeForm.status,
+        pregnancy_outcome: outcomeForm.pregnancy_outcome || null,
+        birth_status: outcomeForm.birth_status || null,
+        date_of_delivery: outcomeForm.date_of_delivery || null,
+        place_of_delivery: outcomeForm.place_of_delivery || null,
+        facility_name: outcomeForm.facility_name || null,
+        attended_by:
+          outcomeForm.delivery_attendant || outcomeForm.attended_by || null,
+      };
+
       if (!navigator.onLine) {
         await queueClinicalOffline(
           "pregnant_women",
           "update",
           selectedPregnancy.id,
           selectedPregnancy.id,
-          {
-            status: outcomeForm.status,
-            pregnancy_outcome: outcomeForm.pregnancy_outcome || null,
-            birth_status: outcomeForm.birth_status || null,
-            date_of_delivery: outcomeForm.date_of_delivery || null,
-            place_of_delivery: outcomeForm.place_of_delivery || null,
-            facility_name: outcomeForm.facility_name || null,
-            attended_by: outcomeForm.attended_by || null,
-          },
+          legacyPayload,
           "Pregnancy outcome",
         );
         await clearSavedDraft();
         setOutcomeModal(false);
         return;
       }
-      const { error } = await supabase
-        .from("pregnant_women")
-        .update({
-          status: outcomeForm.status,
-          pregnancy_outcome: outcomeForm.pregnancy_outcome || null,
-          birth_status: outcomeForm.birth_status || null,
-          date_of_delivery: outcomeForm.date_of_delivery || null,
+
+      let deliveryId = outcomeForm.maternal_delivery_id;
+      if (closed) {
+        const outcomeMap = {
+          live_birth: "live_birth",
+          liveborn: "live_birth",
+          stillbirth: "stillbirth",
+          stillborn: "stillbirth",
+          miscarriage: "miscarriage",
+          abortion: "abortion",
+          ectopic: "ectopic",
+          other: "other",
+          unknown: "unknown",
+        };
+        const rawOutcome = String(outcomeForm.pregnancy_outcome || "")
+          .toLowerCase()
+          .replace(/[ -]+/g, "_");
+        const deliveryPayload = {
+          pregnant_woman_id: selectedPregnancy.id,
+          delivery_date: outcomeForm.date_of_delivery,
           place_of_delivery: outcomeForm.place_of_delivery || null,
+          delivery_setting: outcomeForm.delivery_setting || null,
+          facility_sector: outcomeForm.facility_sector || null,
           facility_name: outcomeForm.facility_name || null,
-          attended_by: outcomeForm.attended_by || null,
-        })
+          delivery_attendant:
+            outcomeForm.delivery_attendant || outcomeForm.attended_by || null,
+          attendant_category: outcomeForm.attendant_category || null,
+          mode_of_delivery: outcomeForm.mode_of_delivery || null,
+          gestational_age_weeks:
+            outcomeForm.delivery_gestational_age_weeks === ""
+              ? null
+              : Number(outcomeForm.delivery_gestational_age_weeks),
+          pregnancy_outcome:
+            outcomeMap[rawOutcome] ||
+            (outcomeForm.status === "delivered"
+              ? "live_birth"
+              : outcomeForm.status === "stillbirth"
+                ? "stillbirth"
+                : outcomeForm.status === "miscarriage"
+                  ? "miscarriage"
+                  : "unknown"),
+          complications: outcomeForm.delivery_complications || null,
+          remarks: outcomeForm.delivery_remarks || null,
+          recorded_by: user?.id || null,
+          updated_at: new Date().toISOString(),
+        };
+        const { data: delivery, error: deliveryError } = await supabase
+          .from("maternal_deliveries")
+          .upsert(deliveryPayload, { onConflict: "pregnant_woman_id" })
+          .select("id")
+          .single();
+        if (deliveryError) throw deliveryError;
+        deliveryId = delivery.id;
+
+        const existingBabyIds = (outcomeForm.birth_outcomes || [])
+          .map((baby) => baby.id)
+          .filter(Boolean);
+        const { data: currentBabies, error: currentBabiesError } =
+          await supabase
+            .from("maternal_birth_outcomes")
+            .select("id")
+            .eq("maternal_delivery_id", deliveryId);
+        if (currentBabiesError) throw currentBabiesError;
+        const removedBabyIds = (currentBabies || [])
+          .map((baby) => baby.id)
+          .filter((id) => !existingBabyIds.includes(id));
+        if (removedBabyIds.length) {
+          const { error: deleteBabiesError } = await supabase
+            .from("maternal_birth_outcomes")
+            .delete()
+            .in("id", removedBabyIds);
+          if (deleteBabiesError) throw deleteBabiesError;
+        }
+
+        for (const [index, baby] of (
+          outcomeForm.birth_outcomes || []
+        ).entries()) {
+          const babyPayload = {
+            maternal_delivery_id: deliveryId,
+            child_health_record_id:
+              baby.child_health_record_id === ""
+                ? null
+                : Number(baby.child_health_record_id),
+            birth_order: index + 1,
+            outcome: baby.outcome || "liveborn",
+            sex: baby.sex || null,
+            birth_weight_kg:
+              baby.birth_weight_kg === "" ? null : Number(baby.birth_weight_kg),
+            gestational_age_weeks:
+              baby.gestational_age_weeks === ""
+                ? null
+                : Number(baby.gestational_age_weeks),
+            term_status: baby.term_status || null,
+            newborn_status: baby.newborn_status || null,
+            remarks: baby.remarks || null,
+            recorded_by: user?.id || null,
+            updated_at: new Date().toISOString(),
+          };
+          let babyResult;
+          if (baby.id) {
+            babyResult = await supabase
+              .from("maternal_birth_outcomes")
+              .update(babyPayload)
+              .eq("id", baby.id)
+              .eq("maternal_delivery_id", deliveryId);
+          } else {
+            babyResult = await supabase
+              .from("maternal_birth_outcomes")
+              .insert(babyPayload);
+          }
+          if (babyResult.error) throw babyResult.error;
+        }
+      }
+
+      // Update the legacy pregnancy row only after all structured B2 records
+      // have been saved, so a failed delivery/newborn save does not close the
+      // pregnancy without its corresponding FHSIS records.
+      const { error: pregnancyError } = await supabase
+        .from("pregnant_women")
+        .update(legacyPayload)
         .eq("id", selectedPregnancy.id)
         .eq("is_archived", false)
         .select("id")
         .single();
+      if (pregnancyError) throw pregnancyError;
 
-      if (error) throw error;
       const outcomeFields = [
         "status",
         "pregnancy_outcome",
@@ -2015,27 +2592,33 @@ export default function PregnancyMonitoring() {
           changed_fields: outcomeFields.filter(
             (field) =>
               String(selectedPregnancy[field] ?? "") !==
-              String(outcomeForm[field] ?? ""),
+              String(legacyPayload[field] ?? ""),
           ),
+          maternal_delivery_id: deliveryId || null,
+          newborn_outcome_count: outcomeForm.birth_outcomes?.length || 0,
         },
       });
       if (!audited) notifyAuditFailure();
 
       await clearSavedDraft();
       setOutcomeModal(false);
-
       const updatedPregnancy = {
         ...selectedPregnancy,
-        ...outcomeForm,
+        ...legacyPayload,
+        attended_by: legacyPayload.attended_by,
       };
-
       setSelectedPregnancy(updatedPregnancy);
       await loadPregnancies();
-
-      alert("Pregnancy outcome updated successfully.");
+      alert(
+        closed
+          ? "Pregnancy outcome, FHSIS B2 delivery, and newborn records saved successfully."
+          : "Pregnancy outcome updated successfully.",
+      );
     } catch (error) {
       console.error(error);
-      alert(error.message || "Failed to update pregnancy outcome.");
+      alert(
+        error.message || "Failed to save pregnancy outcome and FHSIS records.",
+      );
     } finally {
       setSaving(false);
     }
@@ -2098,6 +2681,94 @@ export default function PregnancyMonitoring() {
 
   return (
     <DashboardLayout>
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[250] flex items-center justify-center bg-black/50 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete ANC assessment"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <h2 className="text-xl font-bold">
+              Delete ANC Visit #{deleteTarget.visit.visit_number}
+            </h2>
+            <p className="text-sm text-slate-600">
+              SMS history is retained. Deletion cannot be undone.
+            </p>
+            <label className="block rounded-lg border p-3">
+              <input
+                type="radio"
+                checked={deleteMode === "assessment_only"}
+                onChange={() => setDeleteMode("assessment_only")}
+                disabled={saving}
+              />{" "}
+              Delete ANC Assessment Only
+              <p className="text-sm text-slate-500">
+                Keep BHW vital signs and return the linked handoff to Pending.
+              </p>
+            </label>
+            <label className="block rounded-lg border p-3">
+              <input
+                type="radio"
+                checked={deleteMode === "both"}
+                onChange={() => setDeleteMode("both")}
+                disabled={saving}
+              />{" "}
+              Delete ANC Assessment and BHW Handoff
+              <p className="text-sm text-red-700">
+                Permanently remove both records.
+              </p>
+            </label>
+            <label className="block text-sm">
+              Reason (10–500 characters)
+              <textarea
+                className="block w-full rounded-lg border p-2"
+                value={deleteReason}
+                maxLength={500}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                disabled={saving}
+              />
+            </label>
+            <label className="block text-sm">
+              Type DELETE to confirm
+              <input
+                className="block w-full rounded-lg border p-2"
+                value={deleteConfirmation}
+                onChange={(e) => setDeleteConfirmation(e.target.value)}
+                disabled={saving}
+              />
+            </label>
+            {deleteError && (
+              <p role="alert" className="text-sm text-red-700">
+                {deleteError}
+              </p>
+            )}
+            <div className="flex justify-end gap-3">
+              <button
+                className="rounded-lg border px-4 py-2"
+                disabled={saving}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="rounded-lg bg-red-700 px-4 py-2 text-white disabled:opacity-50"
+                disabled={
+                  saving ||
+                  syncing ||
+                  !online ||
+                  deleteConfirmation !== "DELETE" ||
+                  deleteReason.trim().length < 10
+                }
+                onClick={executeAncDelete}
+              >
+                {saving ? "Deleting..." : "Confirm deletion"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {MIDWIFE_ANC_SMS_ENABLED && (smsSuccess || smsFeedback) && (
         <div
           className="fixed right-4 top-20 z-[190] w-[min(26rem,calc(100vw-2rem))]"
@@ -3018,8 +3689,14 @@ export default function PregnancyMonitoring() {
                                   </button>
                                   <button
                                     onClick={() => deleteAnc(visit)}
+                                    disabled={
+                                      saving ||
+                                      syncing ||
+                                      !online ||
+                                      user?.role !== "midwife"
+                                    }
                                     className="rounded-lg border border-red-200 p-2 text-red-600 hover:bg-red-50"
-                                    title="Delete"
+                                    title="Delete ANC visit (online only)"
                                   >
                                     <Trash2 size={15} />
                                   </button>
@@ -3241,6 +3918,295 @@ export default function PregnancyMonitoring() {
                     onChange={(value) => handleAncChange(field, value)}
                   />
                 ))}
+              </div>
+            </FormSection>
+
+            <FormSection
+              title="FHSIS B1 – Maternal Assessment and Screening"
+              icon={ClipboardList}
+            >
+              <p className="mb-3 text-xs text-gray-500">
+                These structured fields are saved to the maternal_assessments
+                table and linked to this ANC visit for FHSIS reporting. Record
+                only services and screening results actually performed.
+              </p>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+                <FormInput
+                  label="Weight for BMI (kg)"
+                  type="number"
+                  step="0.1"
+                  value={ancForm.weight_kg}
+                  onChange={(value) => handleAncChange("weight_kg", value)}
+                  placeholder="e.g. 55"
+                />
+                <FormInput
+                  label="Height (cm)"
+                  type="number"
+                  step="0.1"
+                  value={ancForm.height_cm}
+                  onChange={(value) => handleAncChange("height_cm", value)}
+                  placeholder="e.g. 155"
+                />
+                <FormInput
+                  label="BMI (calculated)"
+                  value={ancForm.bmi}
+                  readOnly
+                />
+                <FormInput
+                  label="BMI Category"
+                  value={ancForm.bmi_category}
+                  readOnly
+                />
+              </div>
+              <p className="mt-2 text-xs text-gray-500">
+                BMI is calculated from the recorded ANC weight and height. For
+                FHSIS first-trimester reporting, use the appropriate
+                first-trimester assessment.
+              </p>
+
+              <div className="mt-5 border-t pt-4">
+                <h4 className="mb-3 text-sm font-semibold text-gray-800">
+                  Tetanus-containing vaccine and supplements
+                </h4>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                      Td Dose Number
+                    </label>
+                    <select
+                      value={ancForm.td_dose_number}
+                      onChange={(event) =>
+                        handleAncChange("td_dose_number", event.target.value)
+                      }
+                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                    >
+                      <option value="">Not recorded</option>
+                      {[1, 2, 3, 4, 5].map((dose) => (
+                        <option key={dose} value={dose}>{`Td ${dose}`}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <FormInput
+                    label="Td Dose Date"
+                    type="date"
+                    value={ancForm.td_dose_date}
+                    onChange={(value) => handleAncChange("td_dose_date", value)}
+                  />
+                  <FormInput
+                    label="IFA Tablets Provided"
+                    type="number"
+                    value={ancForm.iron_folic_acid_tablets}
+                    onChange={(value) =>
+                      handleAncChange("iron_folic_acid_tablets", value)
+                    }
+                    placeholder="Quantity"
+                  />
+                  <FormInput
+                    label="Calcium Tablets Provided"
+                    type="number"
+                    value={ancForm.calcium_tablets}
+                    onChange={(value) =>
+                      handleAncChange("calcium_tablets", value)
+                    }
+                    placeholder="Quantity"
+                  />
+                  <FormInput
+                    label="Deworming Date"
+                    type="date"
+                    value={ancForm.deworming_date}
+                    onChange={(value) =>
+                      handleAncChange("deworming_date", value)
+                    }
+                  />
+                  <FormInput
+                    label="Deworming Medicine"
+                    value={ancForm.deworming_medicine}
+                    onChange={(value) =>
+                      handleAncChange("deworming_medicine", value)
+                    }
+                    placeholder="Medicine / dose"
+                  />
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <CheckboxField
+                    label="Iron / Folic Acid Provided"
+                    checked={ancForm.iron_folate_given}
+                    onChange={(value) =>
+                      handleAncChange("iron_folate_given", value)
+                    }
+                  />
+                  <CheckboxField
+                    label="Calcium Supplement Provided"
+                    checked={ancForm.calcium_given}
+                    onChange={(value) =>
+                      handleAncChange("calcium_given", value)
+                    }
+                  />
+                  <CheckboxField
+                    label="Iodine Supplement Provided"
+                    checked={ancForm.iodine_supplement_given}
+                    onChange={(value) =>
+                      handleAncChange("iodine_supplement_given", value)
+                    }
+                  />
+                  <CheckboxField
+                    label="Deworming Given"
+                    checked={ancForm.deworming_given}
+                    onChange={(value) =>
+                      handleAncChange("deworming_given", value)
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 border-t pt-4">
+                <h4 className="mb-3 text-sm font-semibold text-gray-800">
+                  Maternal infection screening
+                </h4>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {[
+                    {
+                      field: "syphilis_screening_status",
+                      label: "Syphilis Screening",
+                      dateField: "syphilis_screening_date",
+                      dateLabel: "Syphilis Screening Date",
+                    },
+                    {
+                      field: "hepatitis_b_screening_status",
+                      label: "Hepatitis B Screening",
+                      dateField: "hepatitis_b_screening_date",
+                      dateLabel: "Hepatitis B Screening Date",
+                    },
+                    {
+                      field: "hiv_screening_status",
+                      label: "HIV Screening",
+                      dateField: "hiv_screening_date",
+                      dateLabel: "HIV Screening Date",
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.field}
+                      className="space-y-3 rounded-lg border border-gray-200 p-3"
+                    >
+                      <div>
+                        <label className="mb-1 block text-sm font-medium text-gray-700">
+                          {item.label} Result
+                        </label>
+                        <select
+                          value={ancForm[item.field]}
+                          onChange={(event) =>
+                            handleAncChange(item.field, event.target.value)
+                          }
+                          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                        >
+                          <option value="">Not recorded</option>
+                          <option value="not_done">Not done</option>
+                          <option value="negative">Negative</option>
+                          <option value="positive">Positive</option>
+                          <option value="inconclusive">Inconclusive</option>
+                          <option value="referred">Referred</option>
+                        </select>
+                      </div>
+                      <FormInput
+                        label={item.dateLabel}
+                        type="date"
+                        value={ancForm[item.dateField]}
+                        onChange={(value) =>
+                          handleAncChange(item.dateField, value)
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-5 border-t pt-4">
+                <h4 className="mb-3 text-sm font-semibold text-gray-800">
+                  CBC, anemia and gestational diabetes
+                </h4>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <CheckboxField
+                    label="CBC Performed"
+                    checked={ancForm.cbc_done}
+                    onChange={(value) => handleAncChange("cbc_done", value)}
+                  />
+                  <CheckboxField
+                    label="Gestational Diabetes Screening Performed"
+                    checked={ancForm.gestational_diabetes_screened}
+                    onChange={(value) =>
+                      handleAncChange("gestational_diabetes_screened", value)
+                    }
+                  />
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <FormInput
+                    label="Hemoglobin (g/dL)"
+                    type="number"
+                    step="0.1"
+                    value={ancForm.hemoglobin}
+                    onChange={(value) => handleAncChange("hemoglobin", value)}
+                    placeholder="e.g. 11.5"
+                  />
+                  <FormInput
+                    label="CBC Date"
+                    type="date"
+                    value={ancForm.cbc_date}
+                    onChange={(value) => handleAncChange("cbc_date", value)}
+                  />
+                  <FormInput
+                    label="Gestational Diabetes Screening Date"
+                    type="date"
+                    value={ancForm.gestational_diabetes_screening_date}
+                    onChange={(value) =>
+                      handleAncChange(
+                        "gestational_diabetes_screening_date",
+                        value,
+                      )
+                    }
+                  />
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                      Anemia Classification
+                    </label>
+                    <select
+                      value={ancForm.anemia_status}
+                      onChange={(event) =>
+                        handleAncChange("anemia_status", event.target.value)
+                      }
+                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                    >
+                      <option value="">Not recorded</option>
+                      <option value="not_anemic">Not anemic</option>
+                      <option value="mild">Mild</option>
+                      <option value="moderate">Moderate</option>
+                      <option value="severe">Severe</option>
+                      <option value="not_assessed">Not assessed</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                      Gestational Diabetes Result
+                    </label>
+                    <select
+                      value={ancForm.gestational_diabetes_result}
+                      onChange={(event) =>
+                        handleAncChange(
+                          "gestational_diabetes_result",
+                          event.target.value,
+                        )
+                      }
+                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                    >
+                      <option value="">Not recorded</option>
+                      <option value="not_done">Not done</option>
+                      <option value="normal">Normal</option>
+                      <option value="elevated">Elevated</option>
+                      <option value="diagnosed">Diagnosed</option>
+                      <option value="inconclusive">Inconclusive</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </FormSection>
 
@@ -3489,26 +4455,37 @@ export default function PregnancyMonitoring() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <label className="block text-sm font-medium text-gray-700">
+                Pregnancy Outcome
+                <select
+                  value={outcomeForm.pregnancy_outcome}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      pregnancy_outcome: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                >
+                  <option value="">Select outcome</option>
+                  <option value="live_birth">Live Birth</option>
+                  <option value="stillbirth">Stillbirth</option>
+                  <option value="miscarriage">Miscarriage</option>
+                  <option value="abortion">Abortion</option>
+                  <option value="ectopic">Ectopic</option>
+                  <option value="other">Other</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </label>
               <FormInput
-                label="Pregnancy Outcome"
-                value={outcomeForm.pregnancy_outcome}
-                onChange={(value) =>
-                  setOutcomeForm((prev) => ({
-                    ...prev,
-                    pregnancy_outcome: value,
-                  }))
-                }
-                placeholder="e.g. Live Birth, Miscarriage..."
-              />
-              <FormInput
-                label="Birth Status"
+                label="Birth Status (legacy field)"
                 value={outcomeForm.birth_status}
                 onChange={(value) =>
                   setOutcomeForm((prev) => ({ ...prev, birth_status: value }))
                 }
               />
               <FormInput
-                label="Date of Delivery"
+                label="Date of Delivery / Pregnancy Completion"
                 type="date"
                 value={outcomeForm.date_of_delivery}
                 onChange={(value) =>
@@ -3535,14 +4512,339 @@ export default function PregnancyMonitoring() {
                   setOutcomeForm((prev) => ({ ...prev, facility_name: value }))
                 }
               />
+              <label className="block text-sm font-medium text-gray-700">
+                Delivery Setting
+                <select
+                  value={outcomeForm.delivery_setting}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      delivery_setting: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border px-3 py-2.5 text-sm"
+                >
+                  <option value="">Not recorded</option>
+                  <option value="facility">Health facility</option>
+                  <option value="non_facility">Non-facility</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-gray-700">
+                Facility Sector
+                <select
+                  value={outcomeForm.facility_sector}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      facility_sector: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border px-3 py-2.5 text-sm"
+                >
+                  <option value="">Not recorded</option>
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
+                  <option value="other">Other</option>
+                  <option value="not_applicable">Not applicable</option>
+                </select>
+              </label>
               <FormInput
-                label="Attended By"
-                value={outcomeForm.attended_by}
+                label="Delivery Attendant"
+                value={outcomeForm.delivery_attendant}
                 onChange={(value) =>
-                  setOutcomeForm((prev) => ({ ...prev, attended_by: value }))
+                  setOutcomeForm((prev) => ({
+                    ...prev,
+                    delivery_attendant: value,
+                  }))
+                }
+              />
+              <label className="block text-sm font-medium text-gray-700">
+                Attendant Category
+                <select
+                  value={outcomeForm.attendant_category}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      attendant_category: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border px-3 py-2.5 text-sm"
+                >
+                  <option value="">Not recorded</option>
+                  <option value="doctor">Doctor</option>
+                  <option value="nurse">Nurse</option>
+                  <option value="midwife">Midwife</option>
+                  <option value="trained_birth_attendant">
+                    Trained birth attendant
+                  </option>
+                  <option value="traditional_birth_attendant">
+                    Traditional birth attendant
+                  </option>
+                  <option value="other">Other</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-gray-700">
+                Mode of Delivery
+                <select
+                  value={outcomeForm.mode_of_delivery}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      mode_of_delivery: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border px-3 py-2.5 text-sm"
+                >
+                  <option value="">Not recorded</option>
+                  <option value="spontaneous_vaginal">
+                    Spontaneous vaginal
+                  </option>
+                  <option value="assisted_vaginal">Assisted vaginal</option>
+                  <option value="cesarean">Cesarean section</option>
+                  <option value="breech">Breech</option>
+                  <option value="other">Other</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </label>
+              <FormInput
+                label="Gestational Age at Delivery (weeks)"
+                type="number"
+                value={outcomeForm.delivery_gestational_age_weeks}
+                onChange={(value) =>
+                  setOutcomeForm((prev) => ({
+                    ...prev,
+                    delivery_gestational_age_weeks: value,
+                  }))
                 }
               />
             </div>
+            <FormInput
+              label="Delivery Complications"
+              value={outcomeForm.delivery_complications}
+              onChange={(value) =>
+                setOutcomeForm((prev) => ({
+                  ...prev,
+                  delivery_complications: value,
+                }))
+              }
+              placeholder="Document complications, if any"
+            />
+            <FormInput
+              label="Delivery Remarks"
+              value={outcomeForm.delivery_remarks}
+              onChange={(value) =>
+                setOutcomeForm((prev) => ({ ...prev, delivery_remarks: value }))
+              }
+            />
+
+            <section className="space-y-3 rounded-xl border p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-gray-800">
+                    B2 – Newborn / Birth Outcomes
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Record one row for each baby or fetal outcome, including
+                    multiple births.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      birth_outcomes: [
+                        ...(prev.birth_outcomes || []),
+                        {
+                          outcome: "liveborn",
+                          sex: "",
+                          birth_weight_kg: "",
+                          gestational_age_weeks: "",
+                          term_status: "",
+                          newborn_status: "",
+                          remarks: "",
+                        },
+                      ],
+                    }))
+                  }
+                  className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700"
+                >
+                  + Add newborn outcome
+                </button>
+              </div>
+              {(outcomeForm.birth_outcomes || []).length === 0 ? (
+                <p className="text-sm text-gray-500">
+                  No individual newborn outcomes recorded. Add a row for each
+                  baby/fetal outcome when applicable.
+                </p>
+              ) : (
+                (outcomeForm.birth_outcomes || []).map((baby, index) => (
+                  <div
+                    key={baby.id || `new-${index}`}
+                    className="space-y-3 rounded-lg bg-gray-50 p-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <strong className="text-sm">
+                        Baby / Outcome #{index + 1}
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOutcomeForm((prev) => ({
+                            ...prev,
+                            birth_outcomes: prev.birth_outcomes.filter(
+                              (_, i) => i !== index,
+                            ),
+                          }))
+                        }
+                        className="text-xs font-semibold text-red-600"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <label className="text-sm">
+                        Outcome
+                        <select
+                          value={baby.outcome || "liveborn"}
+                          onChange={(e) =>
+                            setOutcomeForm((prev) => ({
+                              ...prev,
+                              birth_outcomes: prev.birth_outcomes.map(
+                                (item, i) =>
+                                  i === index
+                                    ? { ...item, outcome: e.target.value }
+                                    : item,
+                              ),
+                            }))
+                          }
+                          className="mt-1 w-full rounded border p-2"
+                        >
+                          <option value="liveborn">Liveborn</option>
+                          <option value="stillborn">Stillborn</option>
+                          <option value="fetal_death">Fetal death</option>
+                          <option value="other">Other</option>
+                        </select>
+                      </label>
+                      <label className="text-sm">
+                        Sex
+                        <select
+                          value={baby.sex || ""}
+                          onChange={(e) =>
+                            setOutcomeForm((prev) => ({
+                              ...prev,
+                              birth_outcomes: prev.birth_outcomes.map(
+                                (item, i) =>
+                                  i === index
+                                    ? { ...item, sex: e.target.value }
+                                    : item,
+                              ),
+                            }))
+                          }
+                          className="mt-1 w-full rounded border p-2"
+                        >
+                          <option value="">Not recorded</option>
+                          <option value="male">Male</option>
+                          <option value="female">Female</option>
+                          <option value="indeterminate">Indeterminate</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </label>
+                      <FormInput
+                        label="Birth Weight (kg)"
+                        type="number"
+                        value={baby.birth_weight_kg}
+                        onChange={(value) =>
+                          setOutcomeForm((prev) => ({
+                            ...prev,
+                            birth_outcomes: prev.birth_outcomes.map(
+                              (item, i) =>
+                                i === index
+                                  ? { ...item, birth_weight_kg: value }
+                                  : item,
+                            ),
+                          }))
+                        }
+                      />
+                      <FormInput
+                        label="Gestational Age (weeks)"
+                        type="number"
+                        value={baby.gestational_age_weeks}
+                        onChange={(value) =>
+                          setOutcomeForm((prev) => ({
+                            ...prev,
+                            birth_outcomes: prev.birth_outcomes.map(
+                              (item, i) =>
+                                i === index
+                                  ? { ...item, gestational_age_weeks: value }
+                                  : item,
+                            ),
+                          }))
+                        }
+                      />
+                      <label className="text-sm">
+                        Term Status
+                        <select
+                          value={baby.term_status || ""}
+                          onChange={(e) =>
+                            setOutcomeForm((prev) => ({
+                              ...prev,
+                              birth_outcomes: prev.birth_outcomes.map(
+                                (item, i) =>
+                                  i === index
+                                    ? { ...item, term_status: e.target.value }
+                                    : item,
+                              ),
+                            }))
+                          }
+                          className="mt-1 w-full rounded border p-2"
+                        >
+                          <option value="">Not recorded</option>
+                          <option value="preterm">Preterm</option>
+                          <option value="term">Term</option>
+                          <option value="post_term">Post-term</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </label>
+                      <FormInput
+                        label="Newborn Status / Condition"
+                        value={baby.newborn_status}
+                        onChange={(value) =>
+                          setOutcomeForm((prev) => ({
+                            ...prev,
+                            birth_outcomes: prev.birth_outcomes.map(
+                              (item, i) =>
+                                i === index
+                                  ? { ...item, newborn_status: value }
+                                  : item,
+                            ),
+                          }))
+                        }
+                      />
+                    </div>
+                    <FormInput
+                      label="Remarks"
+                      value={baby.remarks}
+                      onChange={(value) =>
+                        setOutcomeForm((prev) => ({
+                          ...prev,
+                          birth_outcomes: prev.birth_outcomes.map((item, i) =>
+                            i === index ? { ...item, remarks: value } : item,
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+                ))
+              )}
+            </section>
+            <p className="text-xs text-gray-500">
+              Structured B2 records are saved to maternal_deliveries and
+              maternal_birth_outcomes. Delivery records require an internet
+              connection.
+            </p>
 
             <div className="flex justify-end gap-3 border-t pt-4">
               <button
@@ -3723,6 +5025,18 @@ function PostpartumReview({ pregnancy, user, online }) {
   const [target, setTarget] = useState(null);
   const [notes, setNotes] = useState("");
   const [status, setStatus] = useState("reviewed");
+  const [supplements, setSupplements] = useState({});
+  const [supplementTarget, setSupplementTarget] = useState(null);
+  const [supplementForm, setSupplementForm] = useState({
+    iron_folic_acid_given: false,
+    iron_folic_acid_tablets: "",
+    iron_folic_acid_date: "",
+    vitamin_a_given: false,
+    vitamin_a_dose_iu: "",
+    vitamin_a_date: "",
+    notes: "",
+  });
+  const [supplementBusy, setSupplementBusy] = useState(false);
   const canReview = user?.role === "midwife" && monitorable(pregnancy);
   const load = useCallback(async () => {
     setLoading(true);
@@ -3741,6 +5055,24 @@ function PostpartumReview({ pregnancy, user, online }) {
       if (error) throw error;
       if (!Array.isArray(data)) throw new Error("Invalid postpartum response.");
       setRows(data);
+      const visitIds = data.map((row) => row.id).filter(Boolean);
+      if (visitIds.length) {
+        const { data: supplementRows, error: supplementError } = await supabase
+          .from("postpartum_supplementations")
+          .select("*")
+          .in("postpartum_visit_id", visitIds);
+        if (supplementError) throw supplementError;
+        setSupplements(
+          Object.fromEntries(
+            (supplementRows || []).map((row) => [
+              String(row.postpartum_visit_id),
+              row,
+            ]),
+          ),
+        );
+      } else {
+        setSupplements({});
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -3778,6 +5110,62 @@ function PostpartumReview({ pregnancy, user, online }) {
       setError(e.message);
     } finally {
       setBusy(false);
+    }
+  };
+  const openSupplementEditor = (row) => {
+    const existing = supplements[String(row.id)] || {};
+    setSupplementTarget(row);
+    setSupplementForm({
+      iron_folic_acid_given: existing.iron_folic_acid_given ?? false,
+      iron_folic_acid_tablets: existing.iron_folic_acid_tablets ?? "",
+      iron_folic_acid_date: existing.iron_folic_acid_date || "",
+      vitamin_a_given: existing.vitamin_a_given ?? false,
+      vitamin_a_dose_iu: existing.vitamin_a_dose_iu ?? "",
+      vitamin_a_date: existing.vitamin_a_date || "",
+      notes: existing.notes || "",
+    });
+  };
+  const saveSupplementation = async (e) => {
+    e.preventDefault();
+    if (!canReview || !online || supplementBusy || !supplementTarget) return;
+    setSupplementBusy(true);
+    setError("");
+    try {
+      await verifyMonitorable(pregnancy.id);
+      const payload = {
+        postpartum_visit_id: supplementTarget.id,
+        pregnant_woman_id: pregnancy.id,
+        iron_folic_acid_given: Boolean(supplementForm.iron_folic_acid_given),
+        iron_folic_acid_tablets:
+          supplementForm.iron_folic_acid_tablets === ""
+            ? null
+            : Number(supplementForm.iron_folic_acid_tablets),
+        iron_folic_acid_date: supplementForm.iron_folic_acid_date || null,
+        vitamin_a_given: Boolean(supplementForm.vitamin_a_given),
+        vitamin_a_dose_iu:
+          supplementForm.vitamin_a_dose_iu === ""
+            ? null
+            : Number(supplementForm.vitamin_a_dose_iu),
+        vitamin_a_date: supplementForm.vitamin_a_date || null,
+        notes: supplementForm.notes.trim() || null,
+        recorded_by: user?.id || null,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error: saveError } = await supabase
+        .from("postpartum_supplementations")
+        .upsert(payload, { onConflict: "postpartum_visit_id" })
+        .select("*")
+        .single();
+      if (saveError) throw saveError;
+      setSupplements((prev) => ({
+        ...prev,
+        [String(supplementTarget.id)]: data,
+      }));
+      setSupplementTarget(null);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSupplementBusy(false);
     }
   };
   const latest = rows[0];
@@ -3842,6 +5230,58 @@ function PostpartumReview({ pregnancy, user, online }) {
             Action taken: {row.action_taken || "—"}
           </p>
           <p>Next visit: {formatDate(row.next_visit_date)}</p>
+          <div className="rounded-lg bg-pink-50 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-pink-900">
+                B3 – Postpartum Supplements
+              </strong>
+              {canReview && (
+                <button
+                  type="button"
+                  disabled={!online || supplementBusy}
+                  onClick={() => openSupplementEditor(row)}
+                  className="rounded border border-pink-300 bg-white px-3 py-1.5 text-xs font-semibold text-pink-800"
+                >
+                  {supplements[String(row.id)]
+                    ? "Edit supplements"
+                    : "Record supplements"}
+                </button>
+              )}
+            </div>
+            {supplements[String(row.id)] ? (
+              <div className="text-xs text-gray-700">
+                <p>
+                  Iron/Folic Acid:{" "}
+                  {supplements[String(row.id)].iron_folic_acid_given
+                    ? "Given"
+                    : "Not given / not recorded"}{" "}
+                  · Tablets:{" "}
+                  {supplements[String(row.id)].iron_folic_acid_tablets ?? "—"} ·
+                  Date:{" "}
+                  {formatDate(supplements[String(row.id)].iron_folic_acid_date)}
+                </p>
+                <p>
+                  Vitamin A:{" "}
+                  {supplements[String(row.id)].vitamin_a_given
+                    ? "Given"
+                    : "Not given / not recorded"}{" "}
+                  · Dose:{" "}
+                  {supplements[String(row.id)].vitamin_a_dose_iu
+                    ? `${supplements[String(row.id)].vitamin_a_dose_iu} IU`
+                    : "—"}{" "}
+                  · Date:{" "}
+                  {formatDate(supplements[String(row.id)].vitamin_a_date)}
+                </p>
+                {supplements[String(row.id)].notes && (
+                  <p>Notes: {supplements[String(row.id)].notes}</p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-gray-500">
+                No structured supplementation record for this postpartum visit.
+              </p>
+            )}
+          </div>
           <p className="whitespace-pre-wrap">
             Review notes: {row.review_notes || "—"}
           </p>
@@ -3861,6 +5301,134 @@ function PostpartumReview({ pregnancy, user, online }) {
           )}
         </article>
       ))}
+      {supplementTarget && (
+        <form
+          onSubmit={saveSupplementation}
+          className="space-y-3 rounded-lg border border-pink-200 bg-white p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="font-semibold">
+              B3 supplements — {formatDate(supplementTarget.visit_date)}
+            </h4>
+            <button
+              type="button"
+              onClick={() => setSupplementTarget(null)}
+              className="text-sm text-gray-500"
+            >
+              Close
+            </button>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={supplementForm.iron_folic_acid_given}
+              onChange={(e) =>
+                setSupplementForm((prev) => ({
+                  ...prev,
+                  iron_folic_acid_given: e.target.checked,
+                }))
+              }
+            />{" "}
+            Iron / Folic Acid given
+          </label>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label className="text-sm">
+              Number of tablets
+              <input
+                type="number"
+                min="0"
+                value={supplementForm.iron_folic_acid_tablets}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    iron_folic_acid_tablets: e.target.value,
+                  }))
+                }
+                className="mt-1 block w-full rounded border p-2"
+              />
+            </label>
+            <label className="text-sm">
+              Date given
+              <input
+                type="date"
+                value={supplementForm.iron_folic_acid_date}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    iron_folic_acid_date: e.target.value,
+                  }))
+                }
+                className="mt-1 block w-full rounded border p-2"
+              />
+            </label>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={supplementForm.vitamin_a_given}
+              onChange={(e) =>
+                setSupplementForm((prev) => ({
+                  ...prev,
+                  vitamin_a_given: e.target.checked,
+                }))
+              }
+            />{" "}
+            Vitamin A given
+          </label>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label className="text-sm">
+              Vitamin A dose (IU)
+              <input
+                type="number"
+                min="1"
+                value={supplementForm.vitamin_a_dose_iu}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    vitamin_a_dose_iu: e.target.value,
+                  }))
+                }
+                className="mt-1 block w-full rounded border p-2"
+              />
+            </label>
+            <label className="text-sm">
+              Date given
+              <input
+                type="date"
+                value={supplementForm.vitamin_a_date}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    vitamin_a_date: e.target.value,
+                  }))
+                }
+                className="mt-1 block w-full rounded border p-2"
+              />
+            </label>
+          </div>
+          <label className="block text-sm">
+            Notes
+            <textarea
+              rows="2"
+              value={supplementForm.notes}
+              onChange={(e) =>
+                setSupplementForm((prev) => ({
+                  ...prev,
+                  notes: e.target.value,
+                }))
+              }
+              className="mt-1 block w-full rounded border p-2"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={supplementBusy || !online}
+            className="rounded-lg bg-pink-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {supplementBusy ? "Saving..." : "Save B3 supplementation"}
+          </button>
+        </form>
+      )}
       {target && (
         <form onSubmit={submit} className="space-y-3 rounded-lg border p-4">
           <h4 className="font-semibold">

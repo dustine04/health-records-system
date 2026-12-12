@@ -126,9 +126,14 @@ function actionLabel(action) {
 }
 
 function moduleName(log) {
-  if (log.details?.module) {
-    return String(log.details.module);
-  }
+  const module = detailObject(log).module;
+  if (
+    typeof module === "string" &&
+    /^(Authentication|User Management|Data Management|Reports|Health Records|Child Registration|Child Monitoring|Pregnancy Monitoring|Household Management|System)$/i.test(
+      module,
+    )
+  )
+    return module;
 
   const entity = String(log.entity_type || "").toLowerCase();
   const action = String(log.action || "").toLowerCase();
@@ -180,28 +185,81 @@ function getStatus(log) {
   return value === "failed" ? "failed" : "success";
 }
 
+// Display only approved audit metadata; never dump arbitrary payloads.
+function detailObject(log) {
+  let value = log.details;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : {};
+}
+
 function getDetails(log) {
-  if (!log.details) return "—";
-
-  if (typeof log.details === "string") {
-    return log.details;
-  }
-
-  if (typeof log.details === "object" && log.details.message) {
-    return String(log.details.message);
-  }
-
+  const action = String(log.action || "").toLowerCase();
+  const status = getStatus(log);
   if (
-    typeof log.details === "object" &&
-    "previous_status" in log.details &&
-    "new_status" in log.details
+    ["login", "user_login", "login_success", "login_failed"].includes(action)
   ) {
-    return `Account status changed from ${
-      log.details.previous_status ? "Active" : "Inactive"
-    } to ${log.details.new_status ? "Active" : "Inactive"}.`;
+    return status === "failed" || action === "login_failed"
+      ? "A sign-in attempt failed."
+      : "The user signed in successfully.";
   }
+  if (["logout", "user_logout"].includes(action))
+    return "A sign-out event was recorded.";
+  return `${actionLabel(log.action)} — ${status === "success" ? "recorded as successful" : "recorded as failed"}.`;
+}
 
-  return JSON.stringify(log.details);
+function activityFields(log) {
+  const d = detailObject(log);
+  const rows = [];
+  const add = (label, value) => {
+    if (value !== undefined && value !== null && value !== "")
+      rows.push({ label, value: String(value) });
+  };
+  const dashboards = {
+    "/dashboard/it-admin": "IT Administrator Dashboard",
+    "/dashboard/admin": "CHO Administrator Dashboard",
+    "/dashboard/cho-admin": "CHO Administrator Dashboard",
+    "/dashboard/nurse": "Nurse Dashboard",
+    "/dashboard/midwife": "Midwife Dashboard",
+    "/dashboard/bns": "BNS Dashboard",
+    "/dashboard/bhw": "BHW Dashboard",
+  };
+  add("Recorded role", ROLE_NAMES[d.role]);
+  add(
+    "Destination",
+    dashboards[d.destination] ||
+      (typeof d.destination === "string" ? "Application page" : undefined),
+  );
+  for (const [key, label] of [
+    ["previous_status", "Previous status"],
+    ["new_status", "New status"],
+  ]) {
+    const v = d[key];
+    if (typeof v === "boolean") add(label, v ? "Active" : "Inactive");
+    else if (
+      typeof v === "string" &&
+      /^(active|inactive|draft|submitted|reviewed|approved|returned|archived|delivered|forwarded_to_cho|cho_approved|returned_by_cho|pending|success|failed)$/.test(
+        v,
+      )
+    )
+      add(label, actionLabel(v));
+  }
+  for (const [key, label] of [
+    ["record_count", "Record count"],
+    ["count", "Count"],
+    ["reporting_year", "Reporting year"],
+    ["reporting_month", "Reporting month"],
+  ]) {
+    if (Number.isSafeInteger(d[key]) && d[key] >= 0) add(label, d[key]);
+  }
+  return rows;
 }
 
 function statusBadge(status) {
@@ -367,6 +425,7 @@ export default function AuditLogs() {
         log.entity_id,
         moduleName(log),
         getDetails(log),
+        ...activityFields(log).map(({ value }) => value),
       ]
         .filter(Boolean)
         .join(" ")
@@ -955,16 +1014,28 @@ export default function AuditLogs() {
                   </h3>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <p className="mb-3 text-sm text-slate-700">
+                    <p className="text-sm leading-relaxed text-slate-700">
                       {getDetails(selectedLog)}
                     </p>
-
-                    {selectedLog.details &&
-                      typeof selectedLog.details === "object" && (
-                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-white p-4 text-xs text-slate-600">
-                          {JSON.stringify(selectedLog.details, null, 2)}
-                        </pre>
-                      )}
+                    {activityFields(selectedLog).length > 0 && (
+                      <dl className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white px-4">
+                        {activityFields(selectedLog).map(({ label, value }) => (
+                          <div
+                            key={label}
+                            className="grid gap-1 py-3 sm:grid-cols-2"
+                          >
+                            <dt className="text-sm text-slate-500">{label}</dt>
+                            <dd className="break-words text-sm font-medium text-slate-800">
+                              {value}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    <p className="mt-3 text-xs text-slate-500">
+                      Only approved activity metadata is displayed. Original
+                      audit records are retained unchanged.
+                    </p>
                   </div>
                 </div>
               </div>

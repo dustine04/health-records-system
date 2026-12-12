@@ -255,6 +255,7 @@ function MidwifeDashboard() {
   const [homeVisits, setHomeVisits] = useState([]);
   const [workerCount, setWorkerCount] = useState(0);
 
+  const [bnsSubmittedCount, setBnsSubmittedCount] = useState(0);
   const [reportCounts, setReportCounts] = useState({
     submitted: 0,
     approved: 0,
@@ -729,6 +730,7 @@ function MidwifeDashboard() {
     setLoading(true);
     setErrorMessage("");
     setWorkerCount(0);
+    setBnsSubmittedCount(0);
     setReportCounts({
       submitted: 0,
       approved: 0,
@@ -995,12 +997,20 @@ function MidwifeDashboard() {
       let reports = [];
 
       if (districtBhwIds.length > 0) {
-        const { data: reportData, error: reportError } = await supabase
-          .from("bhw_monthly_reports")
-          .select("id, status, bhw_id")
-          .in("bhw_id", districtBhwIds);
-
-        if (reportError) throw reportError;
+        const reportData = [];
+        for (let offset = 0; offset < districtBhwIds.length; offset += 100) {
+          for (let page = 0; ; page += 500) {
+            const { data, error } = await supabase
+              .from("bhw_monthly_reports")
+              .select("id, status, bhw_id")
+              .in("bhw_id", districtBhwIds.slice(offset, offset + 100))
+              .order("id", { ascending: true })
+              .range(page, page + 499);
+            if (error) throw error;
+            reportData.push(...(data || []));
+            if (!data || data.length < 500) break;
+          }
+        }
         const retired = new Set(
           workers.filter((w) => w.is_retired === true).map((w) => String(w.id)),
         );
@@ -1031,6 +1041,18 @@ function MidwifeDashboard() {
         }
       });
 
+      // BNS reports carry their own barangay assignment.
+      let bnsSubmitted = 0;
+      for (let offset = 0; offset < districtBarangayIds.length; offset += 100) {
+        const { count, error } = await supabase
+          .from("bns_child_monthly_reports")
+          .select("id", { count: "exact", head: true })
+          .in("barangay_id", districtBarangayIds.slice(offset, offset + 100))
+          .eq("status", "submitted");
+        if (error) throw error;
+        bnsSubmitted += count ?? 0;
+      }
+      setBnsSubmittedCount(bnsSubmitted);
       setReportCounts(nextReportCounts);
       setLastUpdated(new Date());
     } catch (error) {
@@ -1166,7 +1188,6 @@ function MidwifeDashboard() {
     return {
       healthRecords: pregnancies.length,
       activePregnancies: activePregnancies.length,
-      pendingRecords: reportCounts.submitted + forReview.length,
       workers: workerCount,
       missedCheckups,
       dueToday,
@@ -1175,7 +1196,7 @@ function MidwifeDashboard() {
       forReview,
       highRisk,
     };
-  }, [enrichedPregnancies, pregnancies, workerCount, reportCounts]);
+  }, [enrichedPregnancies, pregnancies, workerCount]);
 
   const pregnancyChartData = useMemo(() => {
     const counts = {};
@@ -1387,6 +1408,12 @@ function MidwifeDashboard() {
 
   const openPregnancyMonitoring = () =>
     navigate("/dashboard/midwife/pregnancy-monitoring");
+
+  const openBhwMonthlyReports = () =>
+    navigate("/dashboard/midwife/monthly-reports");
+
+  const openBnsMonthlyReports = () =>
+    navigate("/dashboard/midwife/bns-reports");
 
   const openRecords = () => navigate("/dashboard/midwife/records");
 
@@ -1763,7 +1790,7 @@ function MidwifeDashboard() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
             <StatCard
               title="Pregnancy Records"
               value={statistics.healthRecords}
@@ -1775,14 +1802,25 @@ function MidwifeDashboard() {
             />
 
             <StatCard
-              title="Reports to Review"
-              value={statistics.pendingRecords}
-              description={`${reportCounts.submitted} submitted reports`}
+              title="BHW Monthly Report"
+              value={reportCounts.submitted}
+              description="Submitted BHW reports awaiting review"
               icon={ClipboardList}
               iconClass="bg-amber-50 text-amber-600"
               loading={loading}
-              onClick={openRecords}
-              urgent={statistics.pendingRecords > 0}
+              onClick={openBhwMonthlyReports}
+              urgent={reportCounts.submitted > 0}
+            />
+
+            <StatCard
+              title="BNS Monthly Report"
+              value={bnsSubmittedCount}
+              description="Submitted BNS reports awaiting review"
+              icon={Baby}
+              iconClass="bg-emerald-50 text-emerald-600"
+              loading={loading}
+              onClick={openBnsMonthlyReports}
+              urgent={bnsSubmittedCount > 0}
             />
 
             <StatCard

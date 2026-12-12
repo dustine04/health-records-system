@@ -79,7 +79,6 @@ export async function getCachedChildren(userId) {
       if (m.kind === "delete-record") {
         children[idx] = {
           ...children[idx],
-          health_record: null,
           _pendingDelete: true,
         };
       } else if (m.kind === "save-record") {
@@ -174,49 +173,7 @@ export async function queueRecordDeletion(
   residentId,
   recordId
 ) {
-  const key = userKey(userId);
-
-  await childOfflineDB.transaction(
-    "rw",
-    childOfflineDB.mutations,
-    async () => {
-      const rows = await childOfflineDB.mutations
-        .where("userId")
-        .equals(key)
-        .toArray();
-
-      const existing = rows.find(
-        (m) =>
-          m.kind === "save-record" &&
-          String(m.residentId) === String(residentId)
-      );
-
-      if (existing) {
-        await childOfflineDB.mutations.delete(existing.uuid);
-      }
-
-      if (!recordId || String(recordId).startsWith("local:")) {
-        return;
-      }
-
-      const priorDelete = rows.find(
-        (m) =>
-          m.kind === "delete-record" &&
-          String(m.recordId) === String(recordId)
-      );
-
-      if (!priorDelete) {
-        await childOfflineDB.mutations.add({
-          uuid: uid(),
-          userId: key,
-          createdAt: Date.now(),
-          kind: "delete-record",
-          residentId,
-          recordId,
-        });
-      }
-    }
-  );
+  throw new Error("Use archive and IT authorization instead.");
 }
 
 export async function refreshChildSnapshot(userId) {
@@ -259,7 +216,7 @@ export async function refreshChildSnapshot(userId) {
   if (areaIds.length) {
     const { data: households, error: he } = await supabase
       .from("households")
-      .select("id,household_code,household_head,local_area_id")
+      .select("id,household_code,household_head,local_area_id,is_archived")
       .in("local_area_id", areaIds);
 
     if (he) throw he;
@@ -270,7 +227,7 @@ export async function refreshChildSnapshot(userId) {
       const { data: residents, error: re } = await supabase
         .from("residents")
         .select(
-          "id,household_id,first_name,middle_name,last_name,sex,birth_date,households(id,household_code,household_head,local_area_id,local_areas(id,name,type,barangays(id,name)))"
+          "id,household_id,first_name,middle_name,last_name,sex,birth_date,is_archived,households(id,household_code,household_head,local_area_id,is_archived,local_areas(id,name,type,barangays(id,name)))"
         )
         .in("household_id", householdIds);
 
@@ -294,7 +251,7 @@ export async function refreshChildSnapshot(userId) {
       });
 
       let records = [];
-      const ids = eligible.map((r) => r.id);
+      const ids = (residents || []).map((r) => r.id);
 
       if (ids.length) {
         const { data, error } = await supabase
@@ -307,7 +264,7 @@ export async function refreshChildSnapshot(userId) {
         records = data || [];
       }
 
-      children = eligible.map((r) => ({
+      children = (residents || []).filter(r => eligible.includes(r) || records.some(rec => String(rec.resident_id) === String(r.id) && rec.is_archived === true)).map((r) => ({
         ...r,
         households: asRelation(r.households),
         health_record:
@@ -404,6 +361,7 @@ export async function syncChildMutations(userId) {
               .from("child_health_records")
               .update(m.record)
               .eq("id", m.recordId)
+              .eq("is_archived", false)
               .eq("resident_id", m.residentId)
               .select("id");
 
@@ -429,15 +387,7 @@ export async function syncChildMutations(userId) {
             if (error) throw error;
           }
         } else if (m.kind === "delete-record") {
-          const { data, error } = await supabase
-            .from("child_health_records")
-            .delete()
-            .eq("id", m.recordId)
-            .eq("resident_id", m.residentId)
-            .select("id");
-
-          if (error) throw error;
-          if (!data?.length) throw new Error("Record missing or deletion not permitted; verify before retrying.");
+          throw new Error("Legacy deletion blocked. Contact IT to reconcile this queue.");
         } else {
           throw new Error("Unknown child registration operation.");
         }

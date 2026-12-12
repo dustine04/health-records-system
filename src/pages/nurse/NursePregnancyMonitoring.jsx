@@ -1049,9 +1049,12 @@ export default function NursePregnancyMonitoring() {
     }
   };
 
-  const smsLogFor = (pregnancyId, scheduledDate) => {
+  const smsLogFor = (pregnancyId, scheduledDate, visitId) => {
+    if (!visitId || !scheduledDate) return null;
     const matches = smsLogs.filter(
       (log) =>
+        log.anc_visit_id != null &&
+        String(log.anc_visit_id) === String(visitId) &&
         String(log.pregnant_woman_id) === String(pregnancyId) &&
         String(log.scheduled_date || "").slice(0, 10) ===
           String(scheduledDate || "").slice(0, 10),
@@ -1277,6 +1280,29 @@ export default function NursePregnancyMonitoring() {
 
       setHomeVisits(homeResult.data || []);
       setAncVisits(ancResult.data || []);
+      const latest =
+        [...(ancResult.data || [])].sort(
+          (a, b) =>
+            String(b.visit_date || "").localeCompare(
+              String(a.visit_date || ""),
+            ) ||
+            Number(b.visit_number || 0) - Number(a.visit_number || 0) ||
+            Number(b.id) - Number(a.id),
+        )[0] || null;
+      setSelectedPregnancy((current) =>
+        current?.id === pregnancy.id
+          ? {
+              ...current,
+              latest_anc_visit: latest,
+              next_visit_date:
+                !pregnancy.date_of_delivery &&
+                latest?.visit_date &&
+                latest.next_visit_date > latest.visit_date
+                  ? latest.next_visit_date
+                  : null,
+            }
+          : current,
+      );
       setReferrals(referralResult.data || []);
       await writePregnancyCache(
         user,
@@ -1331,6 +1357,30 @@ export default function NursePregnancyMonitoring() {
       return;
     }
 
+    if (navigator.onLine) {
+      try {
+        await verifyPregnancy(user, selectedPregnancy.id);
+        const { data, error } = await supabase
+          .from("pregnant_woman_visits")
+          .select("*")
+          .eq("id", visit.id)
+          .eq("pregnant_woman_id", selectedPregnancy.id)
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) {
+          await openPregnancy(selectedPregnancy);
+          await loadPregnancies();
+          alert(
+            "This ANC visit is no longer available. It may have been deleted by the Midwife.",
+          );
+          return;
+        }
+        visit = data;
+      } catch (error) {
+        alert(error.message || "Unable to verify ANC visit.");
+        return;
+      }
+    }
     setEditingAnc(visit);
 
     const form = { ...emptyAncForm };
@@ -1491,18 +1541,23 @@ export default function NursePregnancyMonitoring() {
         return;
       }
 
-      let result;
-
-      if (editingAnc) {
-        result = await supabase
-          .from("pregnant_woman_visits")
-          .update(payload)
-          .eq("id", editingAnc.id);
-      } else {
-        result = await supabase.from("pregnant_woman_visits").insert(payload);
-      }
-
+      const result = await supabase
+        .from("pregnant_woman_visits")
+        .update(payload)
+        .eq("id", editingAnc.id)
+        .eq("pregnant_woman_id", selectedPregnancy.id)
+        .select("id")
+        .maybeSingle();
       if (result.error) throw result.error;
+      if (!result.data) {
+        setAncModal(false);
+        setEditingAnc(null);
+        await openPregnancy(selectedPregnancy);
+        await loadPregnancies();
+        throw new Error(
+          "ANC visit is no longer available. Your draft has been retained for review.",
+        );
+      }
       recordAudit(
         editingAnc ? "nurse_anc_visit_updated" : "nurse_anc_visit_created",
         "success",
@@ -1850,35 +1905,6 @@ export default function NursePregnancyMonitoring() {
     setSyncing(true);
     try {
       await verifyNurseAccess(user);
-      for (const action of await getPendingPregnancyActions(user)) {
-        const table = action.table;
-        const rowId = action.rowId ?? action.recordId ?? action.entityId;
-        if (
-          !rowId ||
-          ![
-            "pregnant_women",
-            "pregnant_woman_visits",
-            "pregnancy_referrals",
-          ].includes(table)
-        ) {
-          throw new Error(
-            "Pending change cannot be verified. Contact IT; changes are retained.",
-          );
-        }
-        let pregnancyId = rowId;
-        if (table !== "pregnant_women") {
-          const { data, error } = await supabase
-            .from(table)
-            .select("pregnant_woman_id")
-            .eq("id", rowId)
-            .maybeSingle();
-          if (error) throw error;
-          pregnancyId = data?.pregnant_woman_id;
-        }
-        if (!pregnancyId)
-          throw new Error("Pending record is unavailable; contact IT.");
-        await verifyPregnancy(user, pregnancyId);
-      }
       const count = await syncPregnancyActions(user);
       recordAudit("nurse_pregnancy_offline_sync_completed", "success", null, {
         synced_changes: count,
@@ -2289,6 +2315,7 @@ export default function NursePregnancyMonitoring() {
                                   const log = smsLogFor(
                                     pregnancy.id,
                                     pregnancy.next_visit_date,
+                                    pregnancy.latest_anc_visit?.id,
                                   );
                                   return log?.status === "sent" ? (
                                     <div className="space-y-1">
@@ -2457,6 +2484,7 @@ export default function NursePregnancyMonitoring() {
                                   const log = smsLogFor(
                                     selectedPregnancy.id,
                                     selectedPregnancy.next_visit_date,
+                                    selectedPregnancy.latest_anc_visit?.id,
                                   );
                                   return log?.status === "sent"
                                     ? "SMS sent"
@@ -2617,7 +2645,7 @@ export default function NursePregnancyMonitoring() {
               </section>
 
               <AncIntake
-                key={selectedPregnancy.id}
+                key={`${selectedPregnancy.id}:${ancVisits.map((v) => `${v.id}:${v.updated_at || ""}`).join(",")}`}
                 pregnancy={selectedPregnancy}
                 online={online}
               />
@@ -3306,7 +3334,7 @@ export default function NursePregnancyMonitoring() {
                         ).replaceAll("_", " ")}
                       </strong>
                       <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">
-                        Pending sync
+                        {action.conflict ? "Needs review" : "Pending sync"}
                       </span>
                     </div>
                     <p className="mt-1 text-slate-600">
@@ -3327,6 +3355,9 @@ export default function NursePregnancyMonitoring() {
                         ? new Date(action.createdAt).toLocaleString("en-PH")
                         : "Unknown time"}
                     </p>
+                    {action.conflict && (
+                      <p className="mt-2 text-amber-800">{action.conflict}</p>
+                    )}
                     {action.payload && (
                       <p className="mt-2 text-xs text-slate-500">
                         Fields:{" "}

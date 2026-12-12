@@ -23,6 +23,7 @@ import {
   Download,
   BookOpen,
   Archive,
+  Stethoscope,
 } from "lucide-react";
 
 import { supabase } from "../lib/supabase";
@@ -258,6 +259,11 @@ const MENUS = {
       icon: Activity,
     },
     {
+      name: "Oral Health Services",
+      path: "/dashboard/nurse/oral-health",
+      icon: Stethoscope,
+    },
+    {
       name: "Reports",
       path: "/dashboard/nurse/fhsis-reports",
       icon: BarChart3,
@@ -289,6 +295,11 @@ const MENUS = {
       name: "Child Monitoring",
       path: "/dashboard/midwife/child-monitoring",
       icon: Activity,
+    },
+    {
+      name: "Oral Health Services",
+      path: "/dashboard/midwife/oral-health",
+      icon: Stethoscope,
     },
     {
       name: "BHW Monthly Reports",

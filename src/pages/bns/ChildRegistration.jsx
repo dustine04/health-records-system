@@ -7,6 +7,9 @@ import {
   Eye,
   Edit,
   Trash2,
+  Archive,
+  RotateCcw,
+  ShieldCheck,
   X,
   Save,
   Activity,
@@ -27,9 +30,7 @@ import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
 import {
   getCachedChildren,
-  queueChildMutation,
   queueRecordChange,
-  queueRecordDeletion,
   refreshChildSnapshot,
   syncChildMutations,
   childOfflineDB,
@@ -127,27 +128,119 @@ function generateHouseholdCode() {
   return `HH-${random}`;
 }
 
-
 // Unknown archive status is not treated as active.
-const activeChild = (child) => child?.is_archived === false && child?.households?.is_archived === false;
+const activeChild = (child) =>
+  child?.is_archived === false && child?.households?.is_archived === false;
 async function verifyResident(id) {
-  const { data, error } = await supabase.from("residents")
-    .select("id,is_archived,households!inner(is_archived)").eq("id", id).maybeSingle();
+  const { data, error } = await supabase
+    .from("residents")
+    .select("id,is_archived,households!inner(is_archived)")
+    .eq("id", id)
+    .maybeSingle();
   if (error) throw error;
-  if (!activeChild(data)) throw new Error("Resident or household is archived or unavailable.");
+  if (!activeChild(data))
+    throw new Error("Resident or household is archived or unavailable.");
   return data;
 }
 async function visibleChildren(rows) {
   if (!navigator.onLine) return rows.filter(activeChild);
-  const ids = rows.map(c => c.id).filter(id => /^\d+$/.test(String(id)));
+  const ids = rows.map((c) => c.id).filter((id) => /^\d+$/.test(String(id)));
   const verified = new Set();
   for (let i = 0; i < ids.length; i += 200) {
-    const { data, error } = await supabase.from("residents")
-      .select("id,is_archived,households!inner(is_archived)").in("id", ids.slice(i,i+200));
+    const { data, error } = await supabase
+      .from("residents")
+      .select("id,is_archived,households!inner(is_archived)")
+      .in("id", ids.slice(i, i + 200));
     if (error) throw error;
-    for (const row of data || []) if (activeChild(row)) verified.add(String(row.id));
+    for (const row of data || [])
+      if (activeChild(row)) verified.add(String(row.id));
   }
-  return rows.filter(c => verified.has(String(c.id))).map(c => ({...c,is_archived:false,households:{...c.households,is_archived:false}}));
+  return rows
+    .filter((c) => verified.has(String(c.id)))
+    .map((c) => ({
+      ...c,
+      is_archived: false,
+      households: { ...c.households, is_archived: false },
+    }));
+}
+
+const HEAD_FIELDS = [
+  "first_name",
+  "middle_name",
+  "last_name",
+  "birth_date",
+  "sex",
+  "civil_status",
+  "contact_number",
+];
+const CIVIL = [
+  "Single",
+  "Married",
+  "Common Law",
+  "Widowed",
+  "Separated",
+  "Divorced",
+];
+const headPayload = (f) =>
+  Object.fromEntries(
+    HEAD_FIELDS.map((k) => [k, String(f[`head_${k}`] ?? "").trim() || null]),
+  );
+const headName = (h) =>
+  [h.first_name, h.middle_name, h.last_name].filter(Boolean).join(" ");
+function validHead(h) {
+  return (
+    h.first_name &&
+    h.last_name &&
+    h.birth_date &&
+    h.birth_date >= "1900-01-01" &&
+    h.birth_date <= new Date().toISOString().slice(0, 10) &&
+    ["Male", "Female"].includes(h.sex) &&
+    CIVIL.includes(h.civil_status) &&
+    (!h.contact_number || /^09[0-9]{9}$/.test(h.contact_number))
+  );
+}
+function HeadFields({ values, onChange }) {
+  return (
+    <div className="md:col-span-2 rounded-xl border border-teal-200 p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div className="md:col-span-2">
+        <h4 className="font-semibold">Household Head Information</h4>
+        <p className="text-xs text-gray-500">
+          Automatically registered as the first household resident.
+        </p>
+      </div>
+      {HEAD_FIELDS.map((k) => (
+        <label key={k} className="text-sm">
+          {k.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())}
+          {!["middle_name", "contact_number"].includes(k) && " *"}
+          {k === "sex" || k === "civil_status" ? (
+            <select
+              name={`head_${k}`}
+              value={values[`head_${k}`] || ""}
+              onChange={onChange}
+              required
+              className="w-full rounded-lg border p-2"
+            >
+              <option value="">Select</option>
+              {(k === "sex" ? ["Male", "Female"] : CIVIL).map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              name={`head_${k}`}
+              value={values[`head_${k}`] || ""}
+              onChange={onChange}
+              type={k === "birth_date" ? "date" : "text"}
+              required={!["middle_name", "contact_number"].includes(k)}
+              maxLength={k === "contact_number" ? 11 : undefined}
+              pattern={k === "contact_number" ? "09[0-9]{9}" : undefined}
+              className="w-full rounded-lg border p-2"
+            />
+          )}
+        </label>
+      ))}
+    </div>
+  );
 }
 
 function ChildRegistration() {
@@ -166,6 +259,20 @@ function ChildRegistration() {
   };
 
   const [children, setChildren] = useState([]);
+  const [archiveTab, setArchiveTab] = useState(false);
+  const [authorized, setAuthorized] = useState([]);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveLock = useRef(false);
+  const archiveRpc = async (name, args = {}) => {
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token) throw new Error("Please sign in again.");
+    const { data, error } = await supabase.rpc(name, {
+      p_token: token,
+      ...args,
+    });
+    if (error) throw error;
+    return data;
+  };
   const [assignedAreas, setAssignedAreas] = useState([]);
   const [newChildMode, setNewChildMode] = useState(false);
   const [householdMode, setHouseholdMode] = useState("new");
@@ -525,15 +632,32 @@ function ChildRegistration() {
 
   const showLocal = async () => {
     const local = await getCachedChildren(user.id);
-    const localRows = local.children.filter(c => String(c.id).startsWith("local:"));
+    const localRows = local.children.filter((c) =>
+      String(c.id).startsWith("local:"),
+    );
     const queued = await childOfflineDB.mutations.toArray();
-    const newIds = new Set(queued.filter(m => String(m.userId) === String(user.id) && m.kind === "create-child").map(m => `local:${m.uuid}`));
+    const newIds = new Set(
+      queued
+        .filter(
+          (m) =>
+            String(m.userId) === String(user.id) && m.kind === "create-child",
+        )
+        .map((m) => `local:${m.uuid}`),
+    );
     setChildren([]);
-    setChildren([...(await visibleChildren(local.children)), ...localRows.filter(c => newIds.has(String(c.id)))]);
+    setChildren([
+      ...(await visibleChildren(local.children)),
+      ...localRows.filter((c) => newIds.has(String(c.id))),
+    ]);
     setAssignedAreas(local.areas);
     setPending(local.pending);
     if (showPendingChanges) void loadPendingChanges();
     setCachedAt(local.cachedAt);
+    setAuthorized([]);
+    if (navigator.onLine)
+      setAuthorized(
+        (await archiveRpc("bns_child_archive_authorizations")) || [],
+      );
   };
 
   const fetchChildren = async () => {
@@ -558,14 +682,24 @@ function ChildRegistration() {
   };
 
   const synchronize = async () => {
-    if (!navigator.onLine || syncing) return;
+    if (!navigator.onLine || syncing || archiveLock.current) return;
     setSyncing(true);
     try {
-      const queued = (await childOfflineDB.mutations.toArray()).filter(m => String(m.userId) === String(user.id));
+      const queued = (await childOfflineDB.mutations.toArray()).filter(
+        (m) => String(m.userId) === String(user.id),
+      );
       for (const m of queued) {
-        if (m.kind === "create-child") continue;
+        if (m.kind === "delete-record")
+          throw new Error("Legacy deletion requires IT reconciliation.");
+        if (m.kind === "create-child")
+          throw new Error(
+            "Legacy new household registration needs IT reconciliation before synchronization.",
+          );
         const id = m.residentId ?? m.resident_id ?? m.record?.resident_id;
-        if (!id) throw new Error("Pending registration target cannot be verified. Contact IT.");
+        if (!id)
+          throw new Error(
+            "Pending registration target cannot be verified. Contact IT.",
+          );
         await verifyResident(id);
       }
       const result = await syncChildMutations(user.id);
@@ -765,7 +899,12 @@ function ChildRegistration() {
         new Map(
           children
             .map((child) => child.households)
-            .filter((h) => h?.id && h.is_archived === false && areaIds.includes(Number(h.local_area_id)))
+            .filter(
+              (h) =>
+                h?.id &&
+                h.is_archived === false &&
+                areaIds.includes(Number(h.local_area_id)),
+            )
             .map((h) => [String(h.id), h]),
         ).values(),
       );
@@ -1037,10 +1176,25 @@ function ChildRegistration() {
 
     if (newChildMode) {
       if (
+        !String(newHousehold.relationship_to_head || "").trim() ||
+        /^(head|household head)$/i.test(
+          newHousehold.relationship_to_head.trim(),
+        )
+      ) {
+        alert("Specify child relationship to head.");
+        return;
+      }
+      if (householdMode === "new" && !navigator.onLine) {
+        alert(
+          "New household registration requires internet. Your draft is retained.",
+        );
+        return;
+      }
+      if (
         (householdMode === "new" &&
           (!newHousehold.local_area_id ||
             !newHousehold.household_code.trim() ||
-            !newHousehold.household_head.trim())) ||
+            !validHead(headPayload(newHousehold)))) ||
         (householdMode === "existing" && !selectedHouseholdId) ||
         !newHousehold.first_name.trim() ||
         !newHousehold.last_name.trim() ||
@@ -1054,7 +1208,7 @@ function ChildRegistration() {
       }
       if (householdMode === "existing" && !navigator.onLine) {
         alert(
-          "Adding a child to an existing household currently requires internet. New household registrations can still be queued offline.",
+          "Adding a child to an existing household currently requires internet. New household registrations also require internet.",
         );
         return;
       }
@@ -1092,12 +1246,27 @@ function ChildRegistration() {
       setSaving(true);
       if (!newChildMode && !String(form.resident_id).startsWith("local:")) {
         if (navigator.onLine) await verifyResident(form.resident_id);
-        else if (!children.some(c => String(c.id) === String(form.resident_id) && activeChild(c))) throw new Error("Resident archive status unavailable.");
+        else if (
+          !children.some(
+            (c) => String(c.id) === String(form.resident_id) && activeChild(c),
+          )
+        )
+          throw new Error("Resident archive status unavailable.");
       }
       if (newChildMode && householdMode === "existing") {
-        const {data,error} = await supabase.from("households").select("id,is_archived,local_area_id").eq("id",selectedHouseholdId).maybeSingle();
+        const { data, error } = await supabase
+          .from("households")
+          .select("id,is_archived,local_area_id")
+          .eq("id", selectedHouseholdId)
+          .maybeSingle();
         if (error) throw error;
-        if (data?.is_archived !== false || !assignedAreas.some(x => String(x.id) === String(data.local_area_id))) throw new Error("Household archived or unavailable.");
+        if (
+          data?.is_archived !== false ||
+          !assignedAreas.some(
+            (x) => String(x.id) === String(data.local_area_id),
+          )
+        )
+          throw new Error("Household archived or unavailable.");
       }
       const childData = {
         date_of_registration: form.date_of_registration || null,
@@ -1159,7 +1328,9 @@ function ChildRegistration() {
         updated_at: new Date().toISOString(),
       };
       const auditAction = newChildMode
-        ? "bns_child_registration_new_child_queued"
+        ? householdMode === "new"
+          ? "bns_child_registration_new_household_created"
+          : "bns_child_registration_new_child_queued"
         : editingRecord
           ? "bns_child_registration_update_queued"
           : "bns_child_registration_create_queued";
@@ -1220,6 +1391,8 @@ function ChildRegistration() {
             last_name: newHousehold.last_name.trim(),
             sex: newHousehold.sex,
             birth_date: newHousehold.birth_date,
+            relationship_to_head: newHousehold.relationship_to_head.trim(),
+            is_household_head: false,
           })
           .select("id")
           .single();
@@ -1242,23 +1415,26 @@ function ChildRegistration() {
           throw queueError;
         }
       } else if (newChildMode) {
-        await queueChildMutation(user.id, {
-          kind: "create-child",
-          household: {
-            household_code: newHousehold.household_code.trim(),
-            household_head: newHousehold.household_head.trim(),
+        const { error } = await supabase.rpc("mchms_register_child_household", {
+          p_token: sessionStorage.getItem("mchms_session_token"),
+          p_household: {
+            household_code: newHousehold.household_code,
             local_area_id: Number(newHousehold.local_area_id),
-            created_by: Number(user.id),
+            address: newHousehold.address || null,
+            contact_number: newHousehold.household_contact || null,
           },
-          resident: {
+          p_head: headPayload(newHousehold),
+          p_child: {
             first_name: newHousehold.first_name.trim(),
             middle_name: newHousehold.middle_name.trim() || null,
             last_name: newHousehold.last_name.trim(),
             sex: newHousehold.sex,
             birth_date: newHousehold.birth_date,
+            relationship_to_head: newHousehold.relationship_to_head.trim(),
           },
-          record: childData,
+          p_record: childData,
         });
+        if (error) throw error;
       } else if (String(form.resident_id).startsWith("local:")) {
         const uuid = String(form.resident_id).slice(6);
         const mutation = await childOfflineDB.mutations.get(uuid);
@@ -1324,43 +1500,58 @@ function ChildRegistration() {
   // DELETE
   // =====================================================
 
-  const handleDelete = async (child) => {
-    if (!child.health_record) return;
-    if (
-      !window.confirm(
-        `Delete the child health record of ${child.first_name} ${child.last_name}?\n\nAny linked pregnancy relationship will also be removed when synchronized. The mother’s pregnancy, child resident and household will remain. Other dependent child records may prevent deletion or be removed according to database rules.\n\nContinue only if permanent deletion is authorized.`,
-      )
-    )
-      return;
+  const changeArchive = async (child, action) => {
+    if (archiveLock.current || syncing || !navigator.onLine) return;
+    const record = child.health_record;
+    if (!record || record._pending || !/^\d+$/.test(String(record.id))) return;
+    archiveLock.current = true;
+    setArchiveBusy(true);
     try {
-      if (!String(child.id).startsWith("local:")) throw new Error("Existing child health records must be preserved. Contact IT for authorized corrections.");
-      if (String(child.id).startsWith("local:")) {
-        // This registration has never reached Supabase. Cancel its whole creation.
-        await childOfflineDB.mutations.delete(String(child.id).slice(6));
-      } else {
-        await queueRecordDeletion(user.id, child.id, child.health_record.id);
-      }
-      recordAudit(
-        String(child.id).startsWith("local:")
-          ? "bns_child_registration_local_creation_cancelled"
-          : "bns_child_registration_delete_queued",
-        "success",
-        child.health_record.id,
-        { resident_id: String(child.id) },
+      const jobs = await childOfflineDB.mutations
+        .where("userId")
+        .equals(String(user.id))
+        .count();
+      if (jobs)
+        throw new Error("Synchronize pending registration changes first.");
+      const reason =
+        action === "restore"
+          ? null
+          : window.prompt(
+              action === "authorize"
+                ? "Reason for IT deletion (at least 10 characters)"
+                : "Reason for archiving (at least 10 characters)",
+            );
+      if (action !== "restore" && (!reason || reason.trim().length < 10))
+        return;
+      if (
+        !window.confirm(
+          action === "authorize"
+            ? "Authorize IT to review permanent deletion of this child health record? The resident and household remain."
+            : action === "restore"
+              ? "Restore this child health record?"
+              : "Archive this child health record?",
+        )
+      )
+        return;
+      await archiveRpc(
+        action === "authorize"
+          ? "authorize_archived_deletion"
+          : "bns_set_child_archive",
+        action === "authorize"
+          ? { p_kind: "child", p_id: record.id, p_reason: reason.trim() }
+          : {
+              p_id: record.id,
+              p_archive: action === "archive",
+              p_reason: reason,
+            },
       );
+      await refreshChildSnapshot(user.id);
       await showLocal();
-      if (navigator.onLine) await synchronize();
     } catch (error) {
-      recordAudit(
-        "bns_child_registration_delete_queue_failed",
-        "failed",
-        child.health_record.id,
-        {
-          resident_id: String(child.id),
-          error: String(error.message || error).slice(0, 300),
-        },
-      );
-      alert(error.message || "Could not queue deletion.");
+      alert(error.message);
+    } finally {
+      archiveLock.current = false;
+      setArchiveBusy(false);
     }
   };
 
@@ -1389,6 +1580,8 @@ function ChildRegistration() {
     const searchText = search.toLowerCase();
 
     return children.filter((child) => {
+      if ((child.health_record?.is_archived === true) !== archiveTab)
+        return false;
       const fullName = [child.first_name, child.middle_name, child.last_name]
         .filter(Boolean)
         .join(" ")
@@ -1405,7 +1598,7 @@ function ChildRegistration() {
         barangay.includes(searchText)
       );
     });
-  }, [children, search]);
+  }, [children, search, archiveTab]);
 
   // =====================================================
   // AGE
@@ -1524,6 +1717,23 @@ function ChildRegistration() {
           </button>
         </div>
 
+        <div className="flex gap-2">
+          {[false, true].map((v) => (
+            <button
+              key={String(v)}
+              onClick={() => setArchiveTab(v)}
+              className={`rounded-lg border px-4 py-2 ${archiveTab === v ? "bg-teal-600 text-white" : "bg-white"}`}
+            >
+              {v ? "Archived" : "Active records"} (
+              {
+                children.filter(
+                  (c) => (c.health_record?.is_archived === true) === v,
+                ).length
+              }
+              )
+            </button>
+          ))}
+        </div>
         {/* SEARCH */}
         <div className="relative">
           <Search
@@ -1653,7 +1863,15 @@ function ChildRegistration() {
                         <td className="px-6 py-4">
                           {recordExists ? (
                             <span className="inline-flex px-2.5 py-1 rounded-full bg-green-100 text-green-700 text-xs font-medium">
-                              Registered
+                              {archiveTab
+                                ? authorized.some(
+                                    (id) =>
+                                      String(id) ===
+                                      String(child.health_record.id),
+                                  )
+                                  ? "IT deletion authorized"
+                                  : "Archived"
+                                : "Registered"}
                             </span>
                           ) : (
                             <span className="inline-flex px-2.5 py-1 rounded-full bg-yellow-100 text-yellow-700 text-xs font-medium">
@@ -1672,7 +1890,39 @@ function ChildRegistration() {
                               <Eye size={17} />
                             </button>
 
-                            {recordExists ? (
+                            {archiveTab ? (
+                              <>
+                                <button
+                                  disabled={!online || archiveBusy || syncing}
+                                  onClick={() =>
+                                    changeArchive(child, "restore")
+                                  }
+                                  className="text-green-700 disabled:opacity-50"
+                                >
+                                  <RotateCcw size={17} />
+                                  Restore
+                                </button>
+                                <button
+                                  disabled={
+                                    !online ||
+                                    archiveBusy ||
+                                    syncing ||
+                                    authorized.some(
+                                      (id) =>
+                                        String(id) ===
+                                        String(child.health_record.id),
+                                    )
+                                  }
+                                  onClick={() =>
+                                    changeArchive(child, "authorize")
+                                  }
+                                  className="text-red-700 disabled:opacity-50"
+                                >
+                                  <ShieldCheck size={17} />
+                                  Authorize IT for Deletion
+                                </button>
+                              </>
+                            ) : recordExists ? (
                               <>
                                 <button
                                   onClick={() => openEditModal(child)}
@@ -1683,11 +1933,19 @@ function ChildRegistration() {
                                 </button>
 
                                 <button
-                                  onClick={() => handleDelete(child)}
-                                  title="Delete"
+                                  onClick={() =>
+                                    changeArchive(child, "archive")
+                                  }
+                                  disabled={
+                                    !online ||
+                                    archiveBusy ||
+                                    syncing ||
+                                    child.health_record._pending
+                                  }
+                                  title="Archive"
                                   className="p-2 rounded-lg text-red-600 hover:bg-red-50"
                                 >
-                                  <Trash2 size={17} />
+                                  <Archive size={17} />
                                 </button>
                               </>
                             ) : (
@@ -1997,25 +2255,45 @@ function ChildRegistration() {
                                   className="w-full h-11 px-3 rounded-xl border border-gray-200 bg-white text-sm"
                                 />
                               </div>
-                              <div className="md:col-span-2">
-                                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                                  Household Head *
+                              <HeadFields
+                                values={newHousehold}
+                                onChange={handleNewHouseholdChange}
+                              />
+                              {[
+                                ["address", "Household Address"],
+                                ["household_contact", "Household Contact"],
+                              ].map(([name, label]) => (
+                                <label key={name}>
+                                  {label}
+                                  <input
+                                    name={name}
+                                    value={newHousehold[name] || ""}
+                                    onChange={handleNewHouseholdChange}
+                                    className="w-full rounded-lg border p-2"
+                                    pattern={
+                                      name === "household_contact"
+                                        ? "09[0-9]{9}"
+                                        : undefined
+                                    }
+                                  />
                                 </label>
-                                <input
-                                  name="household_head"
-                                  value={newHousehold.household_head}
-                                  onChange={handleNewHouseholdChange}
-                                  required
-                                  placeholder="Full name of household head"
-                                  className="w-full h-11 px-3 rounded-xl border border-gray-200 bg-white text-sm"
-                                />
-                              </div>
+                              ))}
                             </div>
                           )}
                           <div className="border-t border-teal-100 pt-4">
                             <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-3">
                               Child Resident Details
                             </p>
+                            <label className="block mb-3">
+                              Relationship to household head *
+                              <input
+                                required
+                                name="relationship_to_head"
+                                value={newHousehold.relationship_to_head || ""}
+                                onChange={handleNewHouseholdChange}
+                                className="w-full rounded-lg border p-2"
+                              />
+                            </label>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                               <div>
                                 <label className="block text-sm font-medium text-gray-700 mb-1.5">
@@ -3076,11 +3354,13 @@ function ChildRegistration() {
                           label="Td5 date"
                           value={selectedChild.health_record.td5_date ?? "—"}
                         />
-                        <PregnancyLink
-                          key={selectedChild.health_record.id}
-                          childId={selectedChild.health_record.id}
-                          online={online}
-                        />
+                        {!selectedChild.health_record.is_archived && (
+                          <PregnancyLink
+                            key={selectedChild.health_record.id}
+                            childId={selectedChild.health_record.id}
+                            online={online}
+                          />
+                        )}
                         <Info
                           label="Father’s name"
                           value={selectedChild.health_record.father_name}

@@ -41,7 +41,10 @@ const getAdmin = () => {
 };
 const districtName = (d) =>
   d?.name || d?.district_name || d?.district || `District ${d?.id ?? ""}`;
-const cleanStaff = (rows) => (rows || []).map(({ password, ...rest }) => rest);
+const cleanStaff = (rows) =>
+  (rows || [])
+    .filter((u) => u.is_retired === false)
+    .map(({ password, ...rest }) => rest);
 const emptyForm = {
   first_name: "",
   last_name: "",
@@ -119,9 +122,10 @@ export default function Users() {
     const { data, error } = await supabase
       .from("users")
       .select(
-        "id,first_name,last_name,email,username,role,district_id,is_active,created_at",
+        "id,first_name,last_name,email,username,role,district_id,is_active,is_retired,created_at",
       )
       .in("role", ["nurse", "midwife"])
+      .eq("is_retired", false)
       .order("created_at", { ascending: false });
     if (error) throw error;
     const cleaned = cleanStaff(data);
@@ -157,6 +161,25 @@ export default function Users() {
     setSyncing(true);
     setErrorMessage("");
     try {
+      const pending = await pendingStaffActions(getAdmin());
+      const ids = [...new Set((pending || []).map((item) => item.userId))];
+      if (ids.length) {
+        const { data, error } = await supabase
+          .from("users")
+          .select("id,is_retired")
+          .in("id", ids);
+        if (error) throw error;
+        const eligible = new Set(
+          (data || [])
+            .filter((u) => u.is_retired === false)
+            .map((u) => String(u.id)),
+        );
+        if (ids.some((id) => !eligible.has(String(id)))) {
+          throw new Error(
+            "A queued change targets a retired or unavailable account. Contact IT to reconcile the queue",
+          );
+        }
+      }
       const count = await syncStaffActions(getAdmin());
       await refreshPending();
       await refreshAll();
@@ -184,7 +207,9 @@ export default function Users() {
         if (cached) {
           setUsers(cleanStaff(cached.users));
           setDistricts(cached.districts || []);
-          setNotice("Showing cached staff information until refreshed.");
+          setNotice(
+            "Showing verified cached staff information until refreshed. Older cache entries without retirement status are hidden.",
+          );
         }
       } catch (e) {
         console.error("Loading staff cache:", e);
@@ -259,7 +284,7 @@ export default function Users() {
 
   const saveEdit = async (event) => {
     event.preventDefault();
-    if (!editingUser || saving) return;
+    if (!editingUser || editingUser.is_retired !== false || saving) return;
     if (
       !form.first_name.trim() ||
       !form.last_name.trim() ||
@@ -304,8 +329,9 @@ export default function Users() {
           .update(changes)
           .eq("id", editingUser.id)
           .in("role", ["nurse", "midwife"])
+          .eq("is_retired", false)
           .select(
-            "id,first_name,last_name,email,username,role,district_id,is_active,created_at",
+            "id,first_name,last_name,email,username,role,district_id,is_active,is_retired,created_at",
           )
           .single();
         if (error) throw error;
@@ -346,7 +372,7 @@ export default function Users() {
   };
 
   const toggleStatus = async () => {
-    if (!statusUser || saving) return;
+    if (!statusUser || statusUser.is_retired !== false || saving) return;
     if (!navigator.onLine) {
       setErrorMessage(
         "Approving or deactivating accounts requires an internet connection.",
@@ -363,9 +389,10 @@ export default function Users() {
         .update({ is_active: next })
         .eq("id", statusUser.id)
         .in("role", ["nurse", "midwife"])
+        .eq("is_retired", false)
         .eq("is_active", !next)
         .select(
-          "id,first_name,last_name,email,username,role,district_id,is_active,created_at",
+          "id,first_name,last_name,email,username,role,district_id,is_active,is_retired,created_at",
         )
         .single();
       if (error) throw error;

@@ -4,7 +4,7 @@ const db = new Dexie("mchms-midwife-child-monitoring-v1");
 db.version(1).stores({ snapshots: "key", queue: "++id, owner, createdAt", drafts: "key" });
 const owner = u => `${u.id}:${u.role}:${u.district_id}`;
 const key = (u,t,id="all") => `${owner(u)}:${t}:${id}`;
-export const monitorableChild = c => c?.is_archived === false && c?.household?.is_archived === false;
+export const monitorableChild = c => c?.is_archived === false && c?.household?.is_archived === false && (!c.health_record || c.health_record.is_archived === false);
 export async function readChildMonitoringCache(u,t,id) {
  const data = (await db.snapshots.get(key(u,t,id)))?.data ?? null;
  return t === "children" && Array.isArray(data) ? data.filter(monitorableChild) : data;
@@ -30,7 +30,7 @@ export async function verifyChildMonitoringActor(u) {
 }
 export async function verifyChildMonitoringScope(u,id) {
  await verifyChildMonitoringActor(u);
- const {data:child,error:ce}=await supabase.from("child_health_records").select("id,resident_id").eq("id",id).single(); if(ce) throw ce;
+ const {data:child,error:ce}=await supabase.from("child_health_records").select("id,resident_id,is_archived").eq("id",id).single(); if(ce) throw ce; if(child.is_archived!==false) throw new Error("Child health record is archived.");
  const {data:r,error:re}=await supabase.from("residents").select("is_archived,households(is_archived,local_areas(barangays(district_id)))").eq("id",child.resident_id).single(); if(re) throw re;
  if(String(r?.households?.local_areas?.barangays?.district_id)!==String(u.district_id)) throw new Error("Child is outside your district.");
  if(r.is_archived!==false || r.households?.is_archived!==false) throw new Error("Child or household is archived or archive status is unavailable.");
@@ -41,6 +41,7 @@ function validateOperation(o) {
 }
 export async function queueChildMonitoringChange(u,o) {
  validateUser(u); validateOperation(o);
+ if(o.method==="delete") throw new Error("Permanent deletion requires the online deletion dialog.");
  if(navigator.onLine) await verifyChildMonitoringScope(u,o.childHealthRecordId);
  else { const children=await readChildMonitoringCache(u,"children","district"); if(!children?.some(c=>String(c.health_record?.id)===String(o.childHealthRecordId))) throw new Error("Child archive status unavailable offline. Refresh online."); }
  return db.queue.add({...o,owner:owner(u),createdAt:new Date().toISOString()});
@@ -52,7 +53,7 @@ export async function syncChildMonitoringChanges(u) {
  try {
  const entries=await pendingChildMonitoringChanges(u); let completed=0;
  for(const item of entries) {
- validateOperation(item); await verifyChildMonitoringScope(u,item.childHealthRecordId);
+ validateOperation(item); if(item.method==="delete") throw new Error("Legacy queued deletion requires IT review; retained locally."); await verifyChildMonitoringScope(u,item.childHealthRecordId);
  let request=supabase.from(item.table);
  if(item.method==="insert") request=request.insert(item.payload);
  else { request=item.method==="update"?request.update(item.payload):request.delete(); request=request.eq("id",item.rowId).eq("child_health_record_id",item.childHealthRecordId); }

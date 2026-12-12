@@ -40,6 +40,7 @@ import MidwifeNurseFhsisReport from "./pages/midwife/MidwifeNurseFhsisReport";
 import Profile from "./pages/Profile";
 import PregnancyMonitoring from "./pages/midwife/PregnancyMonitoring";
 import MidwifeChildMonitoring from "./pages/midwife/MidwifeChildMonitoring";
+import MidwifeOralHealthMonitoring from "./pages/midwife/midwifeOralHealthMonitoring";
 import ForgotPassword from "./pages/ForgotPassword";
 function App() {
   return (
@@ -188,6 +189,15 @@ function App() {
 
         {/* Nurse Child Monitoring - Midwife authorization required */}
         <Route
+          path="/dashboard/nurse/oral-health"
+          element={
+            <ProtectedRoute allowedRoles={["nurse"]}>
+              <MidwifeOralHealthMonitoring />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
           path="/dashboard/nurse/child-monitoring"
           element={
             <ProtectedRoute allowedRoles={["nurse"]}>
@@ -250,6 +260,15 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={["midwife"]}>
               <PregnancyMonitoring />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/dashboard/midwife/oral-health"
+          element={
+            <ProtectedRoute allowedRoles={["midwife"]}>
+              <MidwifeOralHealthMonitoring />
             </ProtectedRoute>
           }
         />

@@ -677,7 +677,11 @@ function BhwHousehold() {
       setHouseholds(cache.households || []);
       setPending(cache.pending || 0);
 
-      setResidents((previous) => previous.length ? (cache.residents?.[String(previous[0].household_id)] || []) : previous);
+      setResidents((previous) =>
+        previous.length
+          ? cache.residents?.[String(previous[0].household_id)] || []
+          : previous,
+      );
       setSelectedHousehold((previous) =>
         previous
           ? (cache.households || []).find(
@@ -731,9 +735,11 @@ function BhwHousehold() {
         setSyncError(result.error);
       } else if (!result.busy) {
         setSyncError(
-          result.rejected ? `${result.rejected} archive request(s) rejected due to ongoing pregnancy. Discard them in pending changes.` : result.blocked
-            ? `${result.blocked} legacy deletion request(s) need review. Other changes can sync.`
-            : "",
+          result.rejected
+            ? `${result.rejected} archive request(s) rejected due to ongoing pregnancy. Discard them in pending changes.`
+            : result.blocked
+              ? `${result.blocked} legacy deletion request(s) need review. Other changes can sync.`
+              : "",
         );
 
         try {
@@ -1018,62 +1024,49 @@ function BhwHousehold() {
 
   const [purging, setPurging] = useState(false);
   const purgeLock = useRef(false);
-  const permanentlyDelete = async (house, resident = null) => {
+  const authorizeDeletion = async (house, resident = null) => {
     if (
       purgeLock.current ||
-      user?.role !== "bhw" ||
-      !navigator.onLine ||
+      archiveLock.current ||
       syncing ||
       pending ||
-      loading
+      loading ||
+      !navigator.onLine
     )
       return;
+    const target = resident || house;
+    if (!target?.is_archived || user?.role !== "bhw") return;
+    const reason = window.prompt(
+      "Reason for authorizing IT deletion (at least 10 characters). This does not delete the record.",
+    );
+    if (reason === null) return;
+    if (reason.trim().length < 10)
+      return alert("Please provide a reason of at least 10 characters.");
     if (
-      !(resident || house)?.is_archived ||
-      !localAreas.some((a) => String(a.id) === String(house.local_area_id))
-    )
-      return;
-    if (String((resident || house).id).startsWith("local:"))
-      return alert("Synchronize this record first.");
-    if (
-      window.prompt(
-        "This permanently deletes the archived record. Households must be empty and linked health records must be preserved. Type DELETE to confirm:",
-      ) !== "DELETE"
+      !window.confirm(
+        "Authorize IT to review this record for permanent deletion, including related records if necessary?",
+      )
     )
       return;
     purgeLock.current = true;
     setPurging(true);
-    let deleted = false;
     try {
       if ((await readBhwPendingQueue(userId)).length)
-        throw new Error("Synchronize all pending changes first.");
+        throw new Error("Synchronize pending changes first.");
       const token = sessionStorage.getItem("mchms_session_token");
-      if (!token) throw new Error("Sign in again before deleting records.");
-      const { data, error } = await supabase.rpc("purge_archived_bhw_record", {
+      if (!token) throw new Error("Please sign in again.");
+      const { error } = await supabase.rpc("authorize_archived_deletion", {
         p_token: token,
-        p_household_id: String(house.id),
-        p_resident_id: resident ? String(resident.id) : null,
+        p_kind: resident ? "resident" : "household",
+        p_id: String(target.id),
+        p_reason: reason.trim(),
       });
       if (error) throw error;
-      if (data?.success !== true)
-        throw new Error(
-          "Server did not confirm deletion. Refresh before retrying.",
-        );
-      deleted = true;
-      const cache = await applyCache(true);
-      if (resident) setResidents(cache.residents?.[String(house.id)] || []);
-      else {
-        setShowDetailsModal(false);
-        setSelectedHousehold(null);
-        setResidents([]);
-      }
-      alert("Record permanently deleted.");
-    } catch (error) {
       alert(
-        deleted
-          ? "Deleted on server, but refresh failed. Refresh before continuing."
-          : `${error.message || "Deletion could not be confirmed. Refresh before retrying."}\n\nIf this record has related records or is a household head, contact the IT Administrator for authorized cleanup.`,
+        "IT deletion authorized. Record remains archived until IT completes review.",
       );
+    } catch (error) {
+      alert(error.message || "Authorization could not be confirmed.");
     } finally {
       purgeLock.current = false;
       setPurging(false);
@@ -1089,14 +1082,15 @@ function BhwHousehold() {
     archiveLock.current = true;
     setCheckingArchive(true);
     try {
-      if (archived) await verifyArchivePregnancy(house.id, resident?.id ?? null);
-    const reason = archived
-      ? window.prompt(
-          "Reason for archiving (medical records will be preserved):",
-        )
-      : null;
-    if (archived && !reason?.trim()) return;
-    if (!archived && !window.confirm("Restore this record?")) return;
+      if (archived)
+        await verifyArchivePregnancy(house.id, resident?.id ?? null);
+      const reason = archived
+        ? window.prompt(
+            "Reason for archiving (medical records will be preserved):",
+          )
+        : null;
+      if (archived && !reason?.trim()) return;
+      if (!archived && !window.confirm("Restore this record?")) return;
       await queueHouseholdArchive(
         userId,
         house.id,
@@ -1107,6 +1101,9 @@ function BhwHousehold() {
       await updateLocal(house.id);
     } catch (error) {
       alert(error.message);
+    } finally {
+      archiveLock.current = false;
+      setCheckingArchive(false);
     }
   };
   const handleDelete = (id) =>
@@ -1707,7 +1704,11 @@ function BhwHousehold() {
 
                           <button
                             type="button"
-                            disabled={checkingArchive || syncing || (!online && !household.is_archived)}
+                            disabled={
+                              checkingArchive ||
+                              syncing ||
+                              (!online && !household.is_archived)
+                            }
                             onClick={() => handleDelete(household.id)}
                             title={
                               household.is_archived
@@ -1716,7 +1717,8 @@ function BhwHousehold() {
                             }
                             className="rounded-lg p-2 text-red-600 hover:bg-red-50"
                           >
-                            <Archive size={17} />
+                            <Archive size={17} />{" "}
+                            {household.is_archived ? "Restore" : ""}
                           </button>
                           {household.is_archived && (
                             <button
@@ -1728,11 +1730,11 @@ function BhwHousehold() {
                                 purging ||
                                 loading
                               }
-                              onClick={() => permanentlyDelete(household)}
-                              title="Permanently delete (online, no pending changes)"
+                              onClick={() => authorizeDeletion(household)}
+                              title="Authorize IT for Deletion (online, no pending changes)"
                               className="inline-flex items-center gap-1 rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-50"
                             >
-                              <Trash2 size={17} /> Delete permanently
+                              <Archive size={17} /> Authorize IT for Deletion
                             </button>
                           )}
                         </div>
@@ -1806,25 +1808,46 @@ function BhwHousehold() {
                             </p>
                           </div>
                           <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">
-                            {isRejectedArchive(entry) ? "Rejected" : isBlockedLegacy(entry)
-                              ? "Blocked"
-                              : entry.syncStatus === "audit_pending"
-                                ? "Audit pending"
-                                : "Awaiting sync"}
+                            {isRejectedArchive(entry)
+                              ? "Rejected"
+                              : isBlockedLegacy(entry)
+                                ? "Blocked"
+                                : entry.syncStatus === "audit_pending"
+                                  ? "Audit pending"
+                                  : "Awaiting sync"}
                           </span>
                         </div>
                         {isRejectedArchive(entry) && (
                           <div className="mt-3 space-y-2">
-                            <p className="text-sm text-red-700">{entry.rejectionReason}. Record remains active.</p>
-                            <button type="button" className={buttonSecondary} disabled={syncing || resolvingLegacy} onClick={async () => {
-                              if (!window.confirm("Discard this rejected archive request? No medical records will be deleted.")) return;
-                              try {
-                                await discardRejectedArchive(userId, entry.uuid);
-                                await applyCache(false);
-                                await loadPendingChanges();
-                                if (navigator.onLine) await doSync();
-                              } catch (error) { alert(error.message); }
-                            }}>Discard rejected archive</button>
+                            <p className="text-sm text-red-700">
+                              {entry.rejectionReason}. Record remains active.
+                            </p>
+                            <button
+                              type="button"
+                              className={buttonSecondary}
+                              disabled={syncing || resolvingLegacy}
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    "Discard this rejected archive request? No medical records will be deleted.",
+                                  )
+                                )
+                                  return;
+                                try {
+                                  await discardRejectedArchive(
+                                    userId,
+                                    entry.uuid,
+                                  );
+                                  await applyCache(false);
+                                  await loadPendingChanges();
+                                  if (navigator.onLine) await doSync();
+                                } catch (error) {
+                                  alert(error.message);
+                                }
+                              }}
+                            >
+                              Discard rejected archive
+                            </button>
                           </div>
                         )}
                         {isBlockedLegacy(entry) && (
@@ -2292,7 +2315,11 @@ function BhwHousehold() {
                                     onClick={() =>
                                       handleDeleteResident(resident)
                                     }
-                                    disabled={checkingArchive || syncing || (!online && !resident.is_archived)}
+                                    disabled={
+                                      checkingArchive ||
+                                      syncing ||
+                                      (!online && !resident.is_archived)
+                                    }
                                     title={
                                       resident.is_archived
                                         ? "Restore Resident"
@@ -2300,7 +2327,8 @@ function BhwHousehold() {
                                     }
                                     className="rounded-lg p-2 text-red-600 hover:bg-red-50"
                                   >
-                                    <Archive size={17} />
+                                    <Archive size={17} />{" "}
+                                    {resident.is_archived ? "Restore" : ""}
                                   </button>
                                   {resident.is_archived && (
                                     <button
@@ -2313,15 +2341,16 @@ function BhwHousehold() {
                                         loading
                                       }
                                       onClick={() =>
-                                        permanentlyDelete(
+                                        authorizeDeletion(
                                           selectedHousehold,
                                           resident,
                                         )
                                       }
-                                      title="Permanently delete (online, no pending changes)"
+                                      title="Authorize IT for Deletion (online, no pending changes)"
                                       className="inline-flex items-center gap-1 rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-50"
                                     >
-                                      <Trash2 size={17} /> Delete permanently
+                                      <Archive size={17} /> Authorize IT for
+                                      Deletion
                                     </button>
                                   )}
                                 </div>

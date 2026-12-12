@@ -115,8 +115,58 @@ async function flushMonitoringAudit(userId) {
   }
 }
 
+/* =========================================================
+   STANDARD IMMUNIZATION DROPDOWN OPTIONS
+========================================================= */
+
+const VACCINE_OPTIONS = [
+  "BCG",
+  "Hepatitis B",
+  "Pentavalent",
+  "OPV",
+  "IPV",
+  "PCV",
+  "MCV",
+];
+
+const DOSE_OPTIONS = {
+  BCG: ["Birth Dose"],
+  "Hepatitis B": ["Birth Dose"],
+  Pentavalent: ["1st Dose", "2nd Dose", "3rd Dose"],
+  OPV: ["1st Dose", "2nd Dose", "3rd Dose"],
+  IPV: ["1st Dose", "2nd Dose"],
+  PCV: ["1st Dose", "2nd Dose", "3rd Dose"],
+  MCV: ["1st Dose"],
+};
+
+const BCG_SCAR_OPTIONS = ["Yes", "No", "Unknown", "Not applicable"];
+
+const HEPB_TIMING_OPTIONS = [
+  "Within 24 hours",
+  "After 24 hours",
+  "Not applicable",
+];
+
+const NEXT_VACCINE_OPTIONS = [
+  "Hepatitis B",
+  "Pentavalent 1",
+  "Pentavalent 2",
+  "Pentavalent 3",
+  "OPV 1",
+  "OPV 2",
+  "OPV 3",
+  "IPV 1",
+  "IPV 2",
+  "PCV 1",
+  "PCV 2",
+  "PCV 3",
+  "MCV 1",
+];
+
 const emptyForms = {
   newborn: {
+    mother_name: "",
+    mother_resident_id: "",
     place_of_delivery: "",
     delivery_date: "",
     birth_weight_kg: "",
@@ -192,6 +242,18 @@ const emptyForms = {
     remarks: "",
   },
 
+  sick: {
+    consultation_date: "",
+    consultation_type: "Sick child consultation",
+    diagnosis: "",
+    other_diagnosis: "",
+    vitamin_a_given: "No",
+    vitamin_a_dosage: "",
+    ors_given: "No",
+    zinc_given: "No",
+    referral: "",
+    notes: "",
+  },
   followup: {
     followup_date: "",
     subjective: "",
@@ -239,6 +301,12 @@ const sectionConfig = {
     title: "Deworming",
     icon: ShieldCheck,
     table: "child_deworming",
+  },
+
+  sick: {
+    title: "Sick Child Consultation & Management",
+    icon: Activity,
+    table: "child_sick_consultations",
   },
 
   followup: {
@@ -457,6 +525,7 @@ export default function ChildMonitoring() {
   const [search, setSearch] = useState("");
 
   const [selectedChild, setSelectedChild] = useState(null);
+  const [motherCandidates, setMotherCandidates] = useState([]);
   const [showChildModal, setShowChildModal] = useState(false);
 
   const [activeSection, setActiveSection] = useState("monitoring");
@@ -469,6 +538,7 @@ export default function ChildMonitoring() {
     micronutrients: [],
     deworming: [],
     followup: [],
+    sick: [],
   });
 
   const [loadingRecords, setLoadingRecords] = useState(false);
@@ -910,6 +980,16 @@ export default function ChildMonitoring() {
         } catch (error) {
           console.warn("Using cached monitoring records:", error);
         }
+        // C4 sick-child consultations are stored in their own clinical table.
+        const { data: sickRows, error: sickError } = await supabase
+          .from("child_sick_consultations")
+          .select("*")
+          .eq("child_health_record_id", id)
+          .order("consultation_date", { ascending: false });
+        if (sickError) throw sickError;
+        setRecords((current) => ({ ...current, sick: sickRows || [] }));
+      } else {
+        setRecords((current) => ({ ...current, sick: [] }));
       }
     } catch (error) {
       console.error("Monitoring cache error:", error);
@@ -960,9 +1040,47 @@ export default function ChildMonitoring() {
     setEditingRecord(null);
   }
 
+  async function loadMotherCandidates(child) {
+    setMotherCandidates([]);
+    if (!navigator.onLine || !child?.id) return [];
+    const { data: childResident, error: childResidentError } = await supabase
+      .from("residents")
+      .select("household_id")
+      .eq("id", child.id)
+      .maybeSingle();
+    if (childResidentError) throw childResidentError;
+    if (!childResident?.household_id) return [];
+    const { data: mothers, error: mothersError } = await supabase
+      .from("residents")
+      .select("id, first_name, middle_name, last_name, birth_date")
+      .eq("household_id", childResident.household_id)
+      .eq("sex", "Female")
+      .eq("is_archived", false)
+      .order("last_name", { ascending: true });
+    if (mothersError) throw mothersError;
+    const rows = mothers || [];
+    setMotherCandidates(rows);
+    return rows;
+  }
+
   async function openAddForm(section) {
     const record = section === "newborn" ? records.newborn?.[0] || null : null;
     const initial = { ...emptyForms[section] };
+    if (section === "newborn") {
+      initial.mother_name = selectedChild?.health_record?.mother_name || "";
+      initial.mother_resident_id =
+        records.newborn?.[0]?.mother_resident_id || "";
+      if (navigator.onLine) await loadMotherCandidates(selectedChild);
+      if (navigator.onLine && selectedChild?.health_record?.id) {
+        const { data: healthRecord, error } = await supabase
+          .from("child_health_records")
+          .select("mother_name")
+          .eq("id", selectedChild.health_record.id)
+          .maybeSingle();
+        if (error) throw error;
+        initial.mother_name = healthRecord?.mother_name || initial.mother_name;
+      }
+    }
     if (record)
       Object.keys(initial).forEach((field) => {
         initial[field] =
@@ -981,6 +1099,20 @@ export default function ChildMonitoring() {
 
   async function openEditForm(section, record) {
     const initial = { ...emptyForms[section] };
+    if (section === "newborn") {
+      initial.mother_name = selectedChild?.health_record?.mother_name || "";
+      initial.mother_resident_id = record?.mother_resident_id || "";
+      if (navigator.onLine) await loadMotherCandidates(selectedChild);
+      if (navigator.onLine && selectedChild?.health_record?.id) {
+        const { data: healthRecord, error } = await supabase
+          .from("child_health_records")
+          .select("mother_name")
+          .eq("id", selectedChild.health_record.id)
+          .maybeSingle();
+        if (error) throw error;
+        initial.mother_name = healthRecord?.mother_name || initial.mother_name;
+      }
+    }
     Object.keys(initial).forEach((field) => {
       initial[field] =
         field === "exclusive_breastfeeding"
@@ -1002,7 +1134,34 @@ export default function ChildMonitoring() {
 
   function handleInputChange(e) {
     const { name, value } = e.target;
-    const next = { ...draftFormRef.current, [name]: value };
+
+    const next = {
+      ...draftFormRef.current,
+      [name]: value,
+    };
+
+    // Automatically reset dose when vaccine changes.
+    if (name === "vaccine_name") {
+      next.dose = "";
+    }
+
+    // Preserve existing mother selection functionality.
+    if (name === "mother_resident_id") {
+      const mother = motherCandidates.find(
+        (row) => String(row.id) === String(value),
+      );
+
+      if (mother) {
+        next.mother_name = [
+          mother.first_name,
+          mother.middle_name,
+          mother.last_name,
+        ]
+          .filter(Boolean)
+          .join(" ");
+      }
+    }
+
     draftFormRef.current = next;
     setForm(next);
   }
@@ -1036,6 +1195,7 @@ export default function ChildMonitoring() {
       if (activeSection === "newborn") {
         data = {
           child_health_record_id: childHealthRecordId,
+          mother_resident_id: form.mother_resident_id || null,
 
           place_of_delivery: form.place_of_delivery.trim() || null,
           nbs_referral: String(form.nbs_referral ?? "").trim() || null,
@@ -1118,6 +1278,23 @@ export default function ChildMonitoring() {
       if (activeSection === "immunization") {
         if (!form.vaccination_date) {
           alert("Please enter the vaccination date.");
+          return;
+        }
+
+        if (!form.vaccine_name) {
+          alert("Please select a vaccine name.");
+          return;
+        }
+
+        if (!form.dose) {
+          alert("Please select the vaccine dose.");
+          return;
+        }
+
+        const validDoses = DOSE_OPTIONS[form.vaccine_name] || [];
+
+        if (!validDoses.includes(form.dose)) {
+          alert("Please select a valid dose for the selected vaccine.");
           return;
         }
 
@@ -1217,6 +1394,35 @@ export default function ChildMonitoring() {
       // =========================================================
       // SOAP / FOLLOW-UP
       // =========================================================
+      if (activeSection === "sick") {
+        if (!navigator.onLine) {
+          throw new Error(
+            "Sick-child consultation records require an internet connection. Other monitoring sections remain available offline.",
+          );
+        }
+        if (!form.consultation_date || !form.diagnosis) {
+          throw new Error("Please enter the consultation date and diagnosis.");
+        }
+        data = {
+          child_health_record_id: childHealthRecordId,
+          consultation_date: form.consultation_date,
+          consultation_type: "Sick child consultation",
+          diagnosis: form.diagnosis,
+          other_diagnosis:
+            form.diagnosis === "Other"
+              ? form.other_diagnosis.trim() || null
+              : null,
+          vitamin_a_given: form.vitamin_a_given === "Yes",
+          vitamin_a_dosage: form.vitamin_a_dosage.trim() || null,
+          ors_given: form.ors_given === "Yes",
+          zinc_given: form.zinc_given === "Yes",
+          referral: form.referral.trim() || null,
+          notes: form.notes.trim() || null,
+          created_by: Number(user.id),
+          updated_at: new Date().toISOString(),
+        };
+      }
+
       if (activeSection === "followup") {
         if (!form.followup_date) {
           alert("Please enter the follow-up date.");
@@ -1238,7 +1444,87 @@ export default function ChildMonitoring() {
         };
       }
 
+      // Mother name belongs to the child registration record, not the newborn
+      // tracking table. Keep the update separate so no unsupported column is
+      // sent to child_newborn_tracking.
+      if (activeSection === "newborn") {
+        const motherName = String(form.mother_name ?? "").trim();
+        const existingMotherName = String(
+          selectedChild?.health_record?.mother_name ?? "",
+        ).trim();
+        if (!navigator.onLine) {
+          if (motherName !== existingMotherName) {
+            throw new Error(
+              "An internet connection is required to save a new or changed mother's name. Please reconnect and save the Newborn Tracking record again.",
+            );
+          }
+        } else {
+          const { error: motherNameError } = await supabase
+            .from("child_health_records")
+            .update({
+              mother_name: motherName || null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", childHealthRecordId);
+          if (motherNameError) throw motherNameError;
+          setSelectedChild((current) =>
+            current
+              ? {
+                  ...current,
+                  health_record: {
+                    ...current.health_record,
+                    mother_name: motherName || null,
+                  },
+                }
+              : current,
+          );
+        }
+      }
+
       const wasEditing = Boolean(editingRecord?.id);
+      if (activeSection === "sick") {
+        const query = editingRecord?.id
+          ? supabase
+              .from("child_sick_consultations")
+              .update(data)
+              .eq("id", editingRecord.id)
+              .eq("child_health_record_id", childHealthRecordId)
+          : supabase.from("child_sick_consultations").insert(data);
+        const { data: savedRows, error: sickSaveError } =
+          await query.select("*");
+        if (sickSaveError) throw sickSaveError;
+        setRecords((current) => ({
+          ...current,
+          sick: wasEditing
+            ? (current.sick || []).map((row) =>
+                String(row.id) === String(editingRecord.id)
+                  ? savedRows?.[0] || { ...row, ...data }
+                  : row,
+              )
+            : [savedRows?.[0] || data, ...(current.sick || [])],
+        }));
+        audit(
+          wasEditing
+            ? "bns_child_sick_consultation_updated"
+            : "bns_child_sick_consultation_created",
+          "sick",
+          savedRows?.[0]?.id ?? editingRecord?.id,
+          "success",
+          childHealthRecordId,
+        );
+        try {
+          await enqueueDraft(() => deleteMonitoringDraft(draftKeyRef.current));
+        } catch (cleanupError) {
+          console.warn(
+            "Saved sick-child record, but draft cleanup failed:",
+            cleanupError,
+          );
+        }
+        resetDraftState();
+        setShowForm(false);
+        setEditingRecord(null);
+        return;
+      }
       const queuedId = await saveMonitoringLocal(
         user.id,
         childHealthRecordId,
@@ -1292,6 +1578,32 @@ export default function ChildMonitoring() {
         throw new Error("Child unavailable.");
       if (navigator.onLine)
         await verifyHealthRecord(selectedChild.health_record.id);
+      if (section === "sick") {
+        if (!navigator.onLine)
+          throw new Error(
+            "Internet connection is required to delete this sick-child record.",
+          );
+        const { error: deleteSickError } = await supabase
+          .from("child_sick_consultations")
+          .delete()
+          .eq("id", record.id)
+          .eq("child_health_record_id", selectedChild.health_record.id);
+        if (deleteSickError) throw deleteSickError;
+        setRecords((current) => ({
+          ...current,
+          sick: (current.sick || []).filter(
+            (row) => String(row.id) !== String(record.id),
+          ),
+        }));
+        audit(
+          "bns_child_sick_consultation_deleted",
+          "sick",
+          record.id,
+          "success",
+          selectedChild.health_record.id,
+        );
+        return;
+      }
       await deleteMonitoringLocal(
         user.id,
         selectedChild.health_record.id,
@@ -1992,6 +2304,7 @@ export default function ChildMonitoring() {
                 section={activeSection}
                 form={form}
                 onChange={handleInputChange}
+                motherCandidates={motherCandidates}
               />
 
               <div className="mt-6 flex justify-end gap-3 border-t border-gray-100 pt-5">
@@ -2116,6 +2429,14 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
             />
           )}
 
+          {section === "sick" && (
+            <SickConsultationTable
+              records={records}
+              onEdit={onEdit}
+              onDelete={onDelete}
+            />
+          )}
+
           {section === "followup" && (
             <FollowupTable
               records={records}
@@ -2132,6 +2453,53 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 /* =============================================================
    TABLE ACTIONS
 ============================================================= */
+
+function SickConsultationTable({ records, onEdit, onDelete }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[900px] text-sm">
+        <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
+          <tr>
+            <th className="px-4 py-3">Date</th>
+            <th className="px-4 py-3">Diagnosis</th>
+            <th className="px-4 py-3">Vitamin A</th>
+            <th className="px-4 py-3">ORS</th>
+            <th className="px-4 py-3">Zinc</th>
+            <th className="px-4 py-3 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {records.map((record) => (
+            <tr key={record.id}>
+              <td className="px-4 py-3">
+                {formatDate(record.consultation_date)}
+              </td>
+              <td className="px-4 py-3">
+                {record.diagnosis === "Other"
+                  ? record.other_diagnosis || "Other"
+                  : record.diagnosis}
+              </td>
+              <td className="px-4 py-3">
+                {record.vitamin_a_given
+                  ? `Yes${record.vitamin_a_dosage ? ` (${record.vitamin_a_dosage})` : ""}`
+                  : "No"}
+              </td>
+              <td className="px-4 py-3">{record.ors_given ? "Yes" : "No"}</td>
+              <td className="px-4 py-3">{record.zinc_given ? "Yes" : "No"}</td>
+              <td className="px-4 py-3">
+                <TableActions
+                  record={record}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function TableActions({ record, onEdit, onDelete }) {
   return (
@@ -2694,7 +3062,7 @@ function FollowupTable({ records, onEdit, onDelete }) {
    RECORD FORM
 ============================================================= */
 
-function RecordForm({ section, form, onChange }) {
+function RecordForm({ section, form, onChange, motherCandidates = [] }) {
   if (section === "newborn") {
     return (
       <div className="space-y-6">
@@ -2707,6 +3075,77 @@ function RecordForm({ section, form, onChange }) {
           </h3>
 
           <div className="grid gap-5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                Link Mother (same household)
+              </label>
+              <select
+                name="mother_resident_id"
+                value={form.mother_resident_id ?? ""}
+                onChange={onChange}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                <option value="">Select mother, if registered</option>
+                {motherCandidates.map((mother) => (
+                  <option key={mother.id} value={mother.id}>
+                    {[mother.first_name, mother.middle_name, mother.last_name]
+                      .filter(Boolean)
+                      .join(" ")}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-gray-500">
+                Selecting a registered mother allows the report to calculate her
+                age from her birth date.
+              </p>
+            </div>
+
+            <InputField
+              label="Mother's Full Name"
+              name="mother_name"
+              value={form.mother_name ?? ""}
+              onChange={onChange}
+              placeholder="Enter the mother's full name"
+            />
+
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                Mother's Age at Delivery
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={(() => {
+                  const mother = motherCandidates.find(
+                    (row) => String(row.id) === String(form.mother_resident_id),
+                  );
+                  if (!mother?.birth_date || !form.delivery_date)
+                    return "Link mother and enter delivery date";
+                  const birth = new Date(
+                    `${String(mother.birth_date).slice(0, 10)}T00:00:00`,
+                  );
+                  const delivery = new Date(
+                    `${String(form.delivery_date).slice(0, 10)}T00:00:00`,
+                  );
+                  if (
+                    Number.isNaN(birth.getTime()) ||
+                    Number.isNaN(delivery.getTime()) ||
+                    delivery < birth
+                  )
+                    return "";
+                  let age = delivery.getFullYear() - birth.getFullYear();
+                  if (
+                    delivery.getMonth() < birth.getMonth() ||
+                    (delivery.getMonth() === birth.getMonth() &&
+                      delivery.getDate() < birth.getDate())
+                  )
+                    age--;
+                  return `${age} years old`;
+                })()}
+                className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-700"
+              />
+            </div>
+
             <InputField
               label="Place of Delivery"
               name="place_of_delivery"
@@ -3008,8 +3447,11 @@ function RecordForm({ section, form, onChange }) {
   }
 
   if (section === "immunization") {
+    const availableDoses = DOSE_OPTIONS[form.vaccine_name] || [];
+
     return (
       <div className="grid gap-5 sm:grid-cols-2">
+        {/* VACCINATION DATE */}
         <InputField
           label="Vaccination Date"
           name="vaccination_date"
@@ -3019,36 +3461,43 @@ function RecordForm({ section, form, onChange }) {
           required
         />
 
-        <InputField
-          label="BCG scar (Yes / No / Unknown)"
-          name="bcg_scar"
-          type="text"
-          value={form.bcg_scar ?? ""}
-          onChange={onChange}
-        />
-        <InputField
-          label="Hepatitis B timing (within / after 24 hours)"
-          name="hepb_timing"
-          type="text"
-          value={form.hepb_timing ?? ""}
-          onChange={onChange}
-        />
-        <InputField
+        {/* VACCINE NAME */}
+        <SelectField
           label="Vaccine Name"
           name="vaccine_name"
-          value={form.vaccine_name}
+          value={form.vaccine_name || ""}
           onChange={onChange}
-          placeholder="e.g. BCG"
+          options={VACCINE_OPTIONS}
         />
 
-        <InputField
+        {/* DOSE */}
+        <SelectField
           label="Dose"
           name="dose"
-          value={form.dose}
+          value={form.dose || ""}
           onChange={onChange}
-          placeholder="e.g. 1st Dose"
+          options={availableDoses}
         />
 
+        {/* BCG SCAR */}
+        <SelectField
+          label="BCG Scar"
+          name="bcg_scar"
+          value={form.bcg_scar || ""}
+          onChange={onChange}
+          options={BCG_SCAR_OPTIONS}
+        />
+
+        {/* HEPATITIS B TIMING */}
+        <SelectField
+          label="Hepatitis B Timing"
+          name="hepb_timing"
+          value={form.hepb_timing || ""}
+          onChange={onChange}
+          options={HEPB_TIMING_OPTIONS}
+        />
+
+        {/* FACILITY */}
         <InputField
           label="Facility"
           name="facility"
@@ -3057,6 +3506,7 @@ function RecordForm({ section, form, onChange }) {
           placeholder="e.g. Barangay Health Station"
         />
 
+        {/* NEXT IMMUNIZATION VISIT */}
         <InputField
           label="Next Immunization Visit"
           name="next_visit_date"
@@ -3065,14 +3515,16 @@ function RecordForm({ section, form, onChange }) {
           onChange={onChange}
         />
 
-        <InputField
+        {/* NEXT VACCINE */}
+        <SelectField
           label="Vaccine Planned for Next Visit"
           name="next_vaccine_name"
           value={form.next_vaccine_name || ""}
           onChange={onChange}
-          placeholder="e.g. Pentavalent dose 2"
+          options={NEXT_VACCINE_OPTIONS}
         />
 
+        {/* REMARKS */}
         <div className="sm:col-span-2">
           <TextAreaField
             label="Remarks"
@@ -3238,6 +3690,95 @@ function RecordForm({ section, form, onChange }) {
             onChange={onChange}
             placeholder="Additional notes..."
           />
+        </div>
+      </div>
+    );
+  }
+
+  if (section === "sick") {
+    return (
+      <div className="space-y-5">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Record only an actual sick-child consultation. Routine growth
+          monitoring and immunization visits must not be entered here.
+        </div>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <InputField
+            label="Consultation Date"
+            name="consultation_date"
+            type="date"
+            value={form.consultation_date}
+            onChange={onChange}
+            required
+          />
+          <SelectField
+            label="Diagnosis"
+            name="diagnosis"
+            value={form.diagnosis}
+            onChange={onChange}
+            options={["Diarrhea", "Pneumonia", "Other"]}
+          />
+          {form.diagnosis === "Other" && (
+            <InputField
+              label="Specify Other Diagnosis"
+              name="other_diagnosis"
+              value={form.other_diagnosis}
+              onChange={onChange}
+            />
+          )}
+          <SelectField
+            label="Vitamin A Given?"
+            name="vitamin_a_given"
+            value={form.vitamin_a_given}
+            onChange={onChange}
+            options={["Yes", "No"]}
+          />
+          <InputField
+            label="Vitamin A Dosage"
+            name="vitamin_a_dosage"
+            value={form.vitamin_a_dosage}
+            onChange={onChange}
+            placeholder="e.g. 100,000 IU or 200,000 IU"
+          />
+          {form.diagnosis === "Diarrhea" && (
+            <>
+              <SelectField
+                label="ORS Given?"
+                name="ors_given"
+                value={form.ors_given}
+                onChange={onChange}
+                options={["Yes", "No"]}
+              />
+              <SelectField
+                label="Zinc Given?"
+                name="zinc_given"
+                value={form.zinc_given}
+                onChange={onChange}
+                options={["Yes", "No"]}
+              />
+              <div className="sm:col-span-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+                ORS with zinc is counted only when both ORS and zinc are
+                recorded as Yes.
+              </div>
+            </>
+          )}
+          <div className="sm:col-span-2">
+            <TextAreaField
+              label="Referral / Facility"
+              name="referral"
+              value={form.referral}
+              onChange={onChange}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <TextAreaField
+              label="Clinical Notes"
+              name="notes"
+              value={form.notes}
+              onChange={onChange}
+              placeholder="Relevant findings and management notes..."
+            />
+          </div>
         </div>
       </div>
     );

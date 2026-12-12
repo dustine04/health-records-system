@@ -57,6 +57,17 @@ const EMPTY_REPORT = {
 
   pregnant_women: [],
 
+  newborn_tracking: {
+    summary: {
+      newborns_with_activity: 0,
+      newborn_screening_done: 0,
+      exclusive_breastfeeding: 0,
+      home_visits_recorded: 0,
+      immunization_records: 0,
+    },
+    records: [],
+  },
+
   prenatal_checkup: {
     first_trimester: [],
     second_trimester: [],
@@ -288,6 +299,10 @@ function mergeReport(existing, generated) {
     },
 
     maternal_postpartum_indicators: generated.maternal_postpartum_indicators,
+    newborn_tracking:
+      generated.newborn_tracking ||
+      existingReport.newborn_tracking ||
+      clone(EMPTY_REPORT.newborn_tracking),
     pregnant_women: generated.pregnant_women,
 
     monitoring_summary: {
@@ -301,7 +316,10 @@ function mergeReport(existing, generated) {
     deliveries: {
       ...EMPTY_REPORT.deliveries,
       ...(existingReport.deliveries || {}),
-      total: 0, at_health_facility: 0, with_completed_4_hv: 0, home_delivery: 0,
+      total: 0,
+      at_health_facility: 0,
+      with_completed_4_hv: 0,
+      home_delivery: 0,
       ...(generated.deliveries || {}),
     },
 
@@ -426,7 +444,11 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
                     Pregnant Woman #{index + 1}
                   </span>
 
-                  {pregnancy.is_archived && <Badge className="bg-gray-200 text-gray-700">Archived - historical record</Badge>}
+                  {pregnancy.is_archived && (
+                    <Badge className="bg-gray-200 text-gray-700">
+                      Archived - historical record
+                    </Badge>
+                  )}
                   {pregnancy.family_record_no && (
                     <Badge className="bg-purple-50 text-purple-700">
                       Family Record: {pregnancy.family_record_no}
@@ -564,62 +586,65 @@ function PregnantWomanCard({ woman, index, expanded, onToggle }) {
 
           {/* MONITORING AND FOLLOW-UP */}
           {woman.monitoring_eligible !== false && (
-          <div>
-            <div className="mb-3 flex items-center gap-2">
-              <AlertCircle size={18} className="text-orange-600" />
-              <h4 className="font-semibold text-gray-800">
-                Monitoring & Follow-up
-              </h4>
-            </div>
+            <div>
+              <div className="mb-3 flex items-center gap-2">
+                <AlertCircle size={18} className="text-orange-600" />
+                <h4 className="font-semibold text-gray-800">
+                  Monitoring & Follow-up
+                </h4>
+              </div>
 
-            <div className="grid gap-4 rounded-lg border border-orange-200 bg-orange-50/50 p-4 sm:grid-cols-2 lg:grid-cols-3">
-              <InfoItem
-                label="Recorded Pregnancy Status"
-                value={
-                  woman.monitoring?.pregnancy_status ||
-                  pregnancy.status ||
-                  "Not recorded"
-                }
-              />
-              <InfoItem
-                label="Next Home Visit"
-                value={formatDate(woman.monitoring?.next_home_visit_date)}
-              />
-              <InfoItem
-                label="Urgent / High Referrals"
-                value={woman.monitoring?.urgent_open_referrals ?? 0}
-              />
-              <InfoItem
-                label="ANC This Month"
-                value={
-                  monthlyAnc.length > 0
-                    ? `${monthlyAnc.length} recorded`
-                    : "No ANC recorded this month"
-                }
-              />
-              <InfoItem
-                label="Home Visits This Month"
-                value={`${monthlyHomeVisits.length} recorded`}
-              />
-              <InfoItem
-                label="Monitoring Flags"
-                value={
-                  woman.monitoring?.flags?.length
-                    ? woman.monitoring.flags.join("; ")
-                    : "No follow-up flags from available records"
-                }
-              />
+              <div className="grid gap-4 rounded-lg border border-orange-200 bg-orange-50/50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                <InfoItem
+                  label="Recorded Pregnancy Status"
+                  value={
+                    woman.monitoring?.pregnancy_status ||
+                    pregnancy.status ||
+                    "Not recorded"
+                  }
+                />
+                <InfoItem
+                  label="Next Home Visit"
+                  value={formatDate(woman.monitoring?.next_home_visit_date)}
+                />
+                <InfoItem
+                  label="Urgent / High Referrals"
+                  value={woman.monitoring?.urgent_open_referrals ?? 0}
+                />
+                <InfoItem
+                  label="ANC This Month"
+                  value={
+                    monthlyAnc.length > 0
+                      ? `${monthlyAnc.length} recorded`
+                      : "No ANC recorded this month"
+                  }
+                />
+                <InfoItem
+                  label="Home Visits This Month"
+                  value={`${monthlyHomeVisits.length} recorded`}
+                />
+                <InfoItem
+                  label="Monitoring Flags"
+                  value={
+                    woman.monitoring?.flags?.length
+                      ? woman.monitoring.flags.join("; ")
+                      : "No follow-up flags from available records"
+                  }
+                />
+              </div>
+              <p className="mt-2 text-xs text-gray-500">
+                These indicators are generated from recorded pregnancy status,
+                ANC visits, home-visit dates, and referral urgency/status. “No
+                ANC recorded” means no visit was found in this reporting month;
+                it does not by itself confirm a missed scheduled appointment.
+              </p>
             </div>
-            <p className="mt-2 text-xs text-gray-500">
-              These indicators are generated from recorded pregnancy status, ANC
-              visits, home-visit dates, and referral urgency/status. “No ANC
-              recorded” means no visit was found in this reporting month; it
-              does not by itself confirm a missed scheduled appointment.
-            </p>
-          </div>
-
           )}
-          {woman.monitoring_eligible === false && <p className="text-sm text-gray-500">Historical record: excluded from current monitoring alerts.</p>}
+          {woman.monitoring_eligible === false && (
+            <p className="text-sm text-gray-500">
+              Historical record: excluded from current monitoring alerts.
+            </p>
+          )}
           {/* LOCATION */}
 
           <div>
@@ -992,6 +1017,172 @@ function PostpartumSummary({ data }) {
   );
 }
 
+function NewbornTrackingSummary({ data }) {
+  const summary = data?.summary || EMPTY_REPORT.newborn_tracking.summary;
+  const records = data?.records || [];
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {[
+          ["Newborns with monthly activity", summary.newborns_with_activity],
+          ["Newborn screening recorded", summary.newborn_screening_done],
+          ["Exclusive breastfeeding", summary.exclusive_breastfeeding],
+          ["Home visits recorded", summary.home_visits_recorded],
+          ["Immunization records", summary.immunization_records],
+        ].map(([label, value]) => (
+          <div
+            key={label}
+            className="rounded-lg border border-gray-200 bg-gray-50 p-3"
+          >
+            <p className="text-xs text-gray-500">{label}</p>
+            <p className="mt-1 text-2xl font-bold text-gray-900">
+              {value ?? 0}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {records.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-5 text-center text-sm text-gray-500">
+          No newborn tracking or child immunization activity was recorded in the
+          selected month for the BHW's assigned areas.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {records.map((record) => (
+            <div
+              key={record.child_health_record_id}
+              className="overflow-hidden rounded-lg border border-gray-200"
+            >
+              <div className="grid gap-3 bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                <InfoItem label="Child" value={record.child_name} />
+                <InfoItem label="Mother" value={record.mother_name} />
+                <InfoItem
+                  label="Birth Date / Sex"
+                  value={`${formatDate(record.child_birth_date)} / ${record.child_sex || "-"}`}
+                />
+                <InfoItem
+                  label="Household / Area"
+                  value={[
+                    record.household_code,
+                    record.local_area_name,
+                    record.barangay_name,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                />
+              </div>
+              <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                <InfoItem
+                  label="Place of Delivery"
+                  value={record.place_of_delivery}
+                />
+                <InfoItem
+                  label="Delivery Date"
+                  value={formatDate(record.delivery_date)}
+                />
+                <InfoItem
+                  label="Birth Weight (kg)"
+                  value={record.birth_weight_kg ?? "-"}
+                />
+                <InfoItem
+                  label="Home Visit — 24 Hours"
+                  value={formatDate(record.home_visit_24hrs_date)}
+                />
+                <InfoItem
+                  label="Home Visit — 1 Week"
+                  value={formatDate(record.home_visit_1week_date)}
+                />
+                <InfoItem
+                  label="Home Visit — 2–3 Weeks"
+                  value={formatDate(record.home_visit_2_3weeks_date)}
+                />
+                <InfoItem
+                  label="Home Visit — 4–6 Weeks"
+                  value={formatDate(record.home_visit_4_6weeks_date)}
+                />
+                <InfoItem
+                  label="Newborn Screening"
+                  value={
+                    record.newborn_screening_done
+                      ? `Done${record.newborn_screening_result ? ` — ${record.newborn_screening_result}` : ""}`
+                      : "Not recorded"
+                  }
+                />
+                <InfoItem
+                  label="Screening Date"
+                  value={formatDate(record.newborn_screening_date)}
+                />
+                <InfoItem
+                  label="Exclusive Breastfeeding"
+                  value={
+                    record.exclusive_breastfeeding ? "Yes" : "Not recorded / No"
+                  }
+                />
+                <InfoItem
+                  label="Family Planning Method"
+                  value={record.family_planning_method}
+                />
+                <InfoItem label="Remarks" value={record.remarks} />
+              </div>
+              <div className="border-t border-gray-200 p-4">
+                <h4 className="mb-2 text-sm font-semibold text-gray-800">
+                  Immunization This Month
+                </h4>
+                {(record.monthly_immunizations || []).length === 0 ? (
+                  <p className="text-sm text-gray-500">
+                    No immunization recorded this month.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Date</th>
+                          <th className="px-3 py-2 text-left">Vaccine</th>
+                          <th className="px-3 py-2 text-left">Dose</th>
+                          <th className="px-3 py-2 text-left">Facility</th>
+                          <th className="px-3 py-2 text-left">Next Visit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200">
+                        {record.monthly_immunizations.map((vaccine) => (
+                          <tr key={vaccine.id}>
+                            <td className="px-3 py-2">
+                              {formatDate(vaccine.vaccination_date)}
+                            </td>
+                            <td className="px-3 py-2">
+                              {vaccine.vaccine_name || "-"}
+                            </td>
+                            <td className="px-3 py-2">{vaccine.dose || "-"}</td>
+                            <td className="px-3 py-2">
+                              {vaccine.facility || "-"}
+                            </td>
+                            <td className="px-3 py-2">
+                              {formatDate(vaccine.next_visit_date)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="text-xs text-gray-500">
+        Counts are generated from saved child_newborn_tracking and
+        child_immunization records linked to residents in the BHW's active
+        assigned areas. Only records with activity during the selected month are
+        listed.
+      </p>
+    </div>
+  );
+}
+
 export default function BhwMonthlyReport() {
   const storedUser = localStorage.getItem("user");
 
@@ -1051,7 +1242,7 @@ export default function BhwMonthlyReport() {
       entity_id: id == null ? null : String(id),
       status: auditStatus,
       details: {
-        module: "BHW Monthly Pregnancy Report",
+        module: "BHW Monthly Pregnancy Tracking Report",
         actor_role: "bhw",
         bhw_id: user.id,
         report_month: month,
@@ -1152,10 +1343,206 @@ export default function BhwMonthlyReport() {
     if (error) throw error;
     if (!data || data.month !== month || data.year !== year)
       throw new Error("Postpartum summary unavailable.");
+    const automaticReport = await generateAutomaticReport();
+    const newbornTracking = await generateNewbornTracking();
+
     return {
-      ...(await generateAutomaticReport()),
+      ...automaticReport,
       maternal_postpartum_indicators: data,
+      newborn_tracking: newbornTracking,
     };
+  }
+
+  /*
+   * Newborn tracking is generated independently of pregnancy registrations.
+   * This ensures that child records are still included when there are no
+   * pregnant_women rows for the selected month.
+   */
+  async function generateNewbornTracking() {
+    const { start, end } = getMonthRange(month, year);
+
+    const { data: assignments, error: assignmentError } = await supabase
+      .from("worker_area_assignments")
+      .select("local_area_id")
+      .eq("worker_id", user.id)
+      .eq("is_active", true);
+
+    if (assignmentError) throw assignmentError;
+
+    const areaIds = [
+      ...new Set(
+        (assignments || []).map((a) => a.local_area_id).filter(Boolean),
+      ),
+    ];
+    if (!areaIds.length) return clone(EMPTY_REPORT.newborn_tracking);
+
+    const { data: households, error: householdError } = await supabase
+      .from("households")
+      .select("id, household_code, household_head, local_area_id")
+      .in("local_area_id", areaIds);
+
+    if (householdError) throw householdError;
+
+    const householdIds = (households || []).map((h) => h.id).filter(Boolean);
+    if (!householdIds.length) return clone(EMPTY_REPORT.newborn_tracking);
+
+    const { data: residents, error: residentError } = await supabase
+      .from("residents")
+      .select(
+        `
+        id, household_id, first_name, middle_name, last_name, sex, birth_date,
+        households (
+          id, household_code, household_head, local_area_id,
+          local_areas ( id, name, barangays ( id, name ) )
+        )
+      `,
+      )
+      .in("household_id", householdIds);
+
+    if (residentError) throw residentError;
+
+    const residentRows = residents || [];
+    const residentIds = residentRows.map((r) => r.id).filter(Boolean);
+    if (!residentIds.length) return clone(EMPTY_REPORT.newborn_tracking);
+
+    const { data: childRecords, error: childError } = await supabase
+      .from("child_health_records")
+      .select("id, resident_id")
+      .in("resident_id", residentIds);
+
+    if (childError) throw childError;
+
+    const childRows = childRecords || [];
+    const childRecordIds = childRows.map((r) => r.id).filter(Boolean);
+    if (!childRecordIds.length) return clone(EMPTY_REPORT.newborn_tracking);
+
+    const [newbornResult, immunizationResult] = await Promise.all([
+      supabase
+        .from("child_newborn_tracking")
+        .select("*")
+        .in("child_health_record_id", childRecordIds),
+      supabase
+        .from("child_immunization")
+        .select("*")
+        .in("child_health_record_id", childRecordIds),
+    ]);
+
+    if (newbornResult.error) throw newbornResult.error;
+    if (immunizationResult.error) throw immunizationResult.error;
+
+    const residentMap = new Map(residentRows.map((r) => [Number(r.id), r]));
+    const childMap = new Map(childRows.map((r) => [Number(r.id), r]));
+    const immunizationsByChild = new Map();
+
+    (immunizationResult.data || []).forEach((vaccine) => {
+      const key = Number(vaccine.child_health_record_id);
+      if (!immunizationsByChild.has(key)) immunizationsByChild.set(key, []);
+      immunizationsByChild.get(key).push(vaccine);
+    });
+
+    const records = (newbornResult.data || [])
+      .map((tracking) => {
+        const childRecord = childMap.get(
+          Number(tracking.child_health_record_id),
+        );
+        const child = residentMap.get(Number(childRecord?.resident_id));
+        const mother = residentMap.get(Number(tracking.mother_resident_id));
+        const household = child?.households || {};
+        const localArea = household.local_areas || {};
+        const vaccines = (
+          immunizationsByChild.get(Number(tracking.child_health_record_id)) ||
+          []
+        ).filter((v) => isDateInRange(v.vaccination_date, start, end));
+
+        const monthlyDates = [
+          tracking.delivery_date,
+          tracking.home_visit_24hrs_date,
+          tracking.home_visit_1week_date,
+          tracking.home_visit_2_3weeks_date,
+          tracking.home_visit_4_6weeks_date,
+          tracking.newborn_screening_date,
+        ].filter((date) => isDateInRange(date, start, end));
+
+        return {
+          ...tracking,
+          child_name: getFullName(child),
+          child_resident_id: child?.id || null,
+          child_sex: child?.sex || "-",
+          child_birth_date: child?.birth_date || null,
+          mother_name: mother ? getFullName(mother) : "Not linked",
+          mother_resident_id: tracking.mother_resident_id || null,
+          household_code: household.household_code || "",
+          household_head: household.household_head || "",
+          local_area_name: localArea.name || "",
+          barangay_name: localArea.barangays?.name || "",
+          monthly_immunizations: vaccines,
+          has_monthly_activity: monthlyDates.length > 0 || vaccines.length > 0,
+        };
+      })
+      .filter((row) => row.has_monthly_activity);
+
+    // Include children with vaccination activity even if a newborn-tracking
+    // row has not yet been created.
+    const trackedChildIds = new Set(
+      records.map((r) => Number(r.child_health_record_id)),
+    );
+    childRows.forEach((childRecord) => {
+      const childId = Number(childRecord.id);
+      if (trackedChildIds.has(childId)) return;
+      const child = residentMap.get(Number(childRecord.resident_id));
+      const household = child?.households || {};
+      const localArea = household.local_areas || {};
+      const vaccines = (immunizationsByChild.get(childId) || []).filter((v) =>
+        isDateInRange(v.vaccination_date, start, end),
+      );
+      if (!vaccines.length) return;
+      records.push({
+        child_health_record_id: childId,
+        child_name: getFullName(child),
+        child_resident_id: child?.id || null,
+        child_sex: child?.sex || "-",
+        child_birth_date: child?.birth_date || null,
+        mother_name: "Not linked",
+        mother_resident_id: null,
+        household_code: household.household_code || "",
+        household_head: household.household_head || "",
+        local_area_name: localArea.name || "",
+        barangay_name: localArea.barangays?.name || "",
+        monthly_immunizations: vaccines,
+        has_monthly_activity: true,
+      });
+    });
+
+    const summary = {
+      newborns_with_activity: records.length,
+      newborn_screening_done: records.filter(
+        (r) =>
+          r.newborn_screening_done === true ||
+          String(r.newborn_screening_done).toLowerCase() === "true",
+      ).length,
+      exclusive_breastfeeding: records.filter(
+        (r) =>
+          r.exclusive_breastfeeding === true ||
+          String(r.exclusive_breastfeeding).toLowerCase() === "true",
+      ).length,
+      home_visits_recorded: records.reduce(
+        (sum, r) =>
+          sum +
+          [
+            r.home_visit_24hrs_date,
+            r.home_visit_1week_date,
+            r.home_visit_2_3weeks_date,
+            r.home_visit_4_6weeks_date,
+          ].filter((date) => isDateInRange(date, start, end)).length,
+        0,
+      ),
+      immunization_records: records.reduce(
+        (sum, r) => sum + (r.monthly_immunizations || []).length,
+        0,
+      ),
+    };
+
+    return { summary, records };
   }
 
   async function generateAutomaticReport() {
@@ -1511,8 +1898,14 @@ export default function BhwMonthlyReport() {
     ------------------------------------------------------- */
 
     // Historical activity and current monitoring are separate populations.
-    const ongoingStatuses = new Set(["active", "for_review", "high_risk", "referred"]);
-    const isCurrentlyOngoing = (p) => !p.is_archived && ongoingStatuses.has(p.status);
+    const ongoingStatuses = new Set([
+      "active",
+      "for_review",
+      "high_risk",
+      "referred",
+    ]);
+    const isCurrentlyOngoing = (p) =>
+      !p.is_archived && ongoingStatuses.has(p.status);
     const overlapsMonth = (p) => {
       const outcomeDate = p.date_of_delivery;
       if (outcomeDate) return new Date(`${outcomeDate}T00:00:00`) >= start;
@@ -1531,7 +1924,11 @@ export default function BhwMonthlyReport() {
 
         const localArea = household.local_areas || {};
 
-        const ancVisits = (ancByPregnancy.get(Number(pregnancy.id)) || []).filter(v => v.visit_date && new Date(`${v.visit_date}T00:00:00`) < end);
+        const ancVisits = (
+          ancByPregnancy.get(Number(pregnancy.id)) || []
+        ).filter(
+          (v) => v.visit_date && new Date(`${v.visit_date}T00:00:00`) < end,
+        );
 
         const homeVisits =
           homeVisitsByPregnancy.get(Number(pregnancy.id)) || [];
@@ -1551,9 +1948,12 @@ export default function BhwMonthlyReport() {
         );
 
         const monitoringEligible = isCurrentlyOngoing(pregnancy);
-        const relevant = overlapsMonth(pregnancy) ||
+        const relevant =
+          overlapsMonth(pregnancy) ||
           isDateInRange(pregnancy.date_of_registration, start, end) ||
-          monthlyAnc.length > 0 || monthlyHomeVisits.length > 0 || monthlyReferrals.length > 0 ||
+          monthlyAnc.length > 0 ||
+          monthlyHomeVisits.length > 0 ||
+          monthlyReferrals.length > 0 ||
           isDateInRange(pregnancy.date_of_delivery, start, end);
         if (!relevant) return null;
 
@@ -1718,12 +2118,14 @@ export default function BhwMonthlyReport() {
       (woman) => woman.monthly_home_visits.length > 0,
     );
 
-    const trackedWomen = pregnantWomen.filter((woman) => woman.pregnancy_overlaps_month || isDateInRange(woman.pregnancy.date_of_registration, start, end));
+    const trackedWomen = pregnantWomen.filter(
+      (woman) =>
+        woman.pregnancy_overlaps_month ||
+        isDateInRange(woman.pregnancy.date_of_registration, start, end),
+    );
     const womenWithMCBook = trackedWomen.filter((woman) => woman.mc_book);
 
-    const womenWithBirthPlan = trackedWomen.filter(
-      (woman) => woman.birth_plan,
-    );
+    const womenWithBirthPlan = trackedWomen.filter((woman) => woman.birth_plan);
 
     const deliveredThisMonth = pregnantWomen.filter((woman) =>
       isDateInRange(woman.pregnancy_outcome?.date_of_delivery, start, end),
@@ -1739,14 +2141,21 @@ export default function BhwMonthlyReport() {
       // PNV4 is not stored in the reviewed pregnancy/visit fields, so that
       // value remains manually editable in the report.
       with_completed_4_hv: deliveredThisMonth.filter(
-        (woman) => (woman.all_home_visits || []).filter(v => v.visit_date && v.visit_date <= woman.pregnancy_outcome.date_of_delivery).length >= 4,
+        (woman) =>
+          (woman.all_home_visits || []).filter(
+            (v) =>
+              v.visit_date &&
+              v.visit_date <= woman.pregnancy_outcome.date_of_delivery,
+          ).length >= 4,
       ).length,
       home_delivery: deliveredThisMonth.filter((woman) =>
         /home/i.test(woman.pregnancy_outcome?.place_of_delivery || ""),
       ).length,
     };
 
-    const monitoringWomen = pregnantWomen.filter((woman) => woman.monitoring_eligible);
+    const monitoringWomen = pregnantWomen.filter(
+      (woman) => woman.monitoring_eligible,
+    );
     const monitoringSummary = {
       high_risk_or_flagged: monitoringWomen.filter(
         (woman) => woman.monitoring?.flagged_high_risk,
@@ -1856,7 +2265,9 @@ export default function BhwMonthlyReport() {
 
       setReport((previous) => mergeReport(previous, generatedReport));
 
-      setMessage("Pregnancy data refreshed successfully from Supabase.");
+      setMessage(
+        "Pregnancy, postpartum, newborn, and child immunization data refreshed successfully from Supabase.",
+      );
     } catch (err) {
       console.error(err);
 
@@ -2099,7 +2510,8 @@ export default function BhwMonthlyReport() {
   );
 
   const reportTitle = useMemo(
-    () => `BHW Monthly Pregnancy Report - ${MONTHS[month - 1]} ${year}`,
+    () =>
+      `BHW Monthly Pregnancy Tracking Report - ${MONTHS[month - 1]} ${year}`,
     [month, year],
   );
 
@@ -2129,7 +2541,11 @@ export default function BhwMonthlyReport() {
     try {
       setError("");
       await downloadBhwMonthlyReportPdf({
-        report,
+        report: {
+          ...report,
+          newborn_tracking:
+            report.newborn_tracking || clone(EMPTY_REPORT.newborn_tracking),
+        },
         user,
         month,
         year,
@@ -2175,8 +2591,8 @@ export default function BhwMonthlyReport() {
             </p>
 
             <p className="mt-1 text-sm text-gray-500">
-              Automatically gathering pregnancy records, ANC visits, home visits
-              and referrals.
+              Preparing the CHT summary, individual pregnancy tracking, and
+              postpartum/newborn tracking records.
             </p>
           </div>
         </div>
@@ -2192,6 +2608,38 @@ export default function BhwMonthlyReport() {
     <DashboardLayout>
       <div className="space-y-6 p-4 sm:p-6">
         {/* =================================================
+            PAPER FORM REPORT ORDER
+        ================================================= */}
+        <section className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+          <h2 className="font-semibold text-blue-900">
+            Monthly Report – Paper Form Sequence
+          </h2>
+          <p className="mt-1 text-sm text-blue-800">
+            The PDF is organized to follow the three paper forms in this order:
+          </p>
+          <ol className="mt-3 grid gap-2 text-sm text-blue-900 md:grid-cols-3">
+            <li className="rounded-lg bg-white/80 p-3">
+              <strong>1. CHT Monthly Pregnancy Tracking Report</strong>
+              <span className="mt-1 block text-xs text-blue-700">
+                Area assignment and monthly pregnancy totals.
+              </span>
+            </li>
+            <li className="rounded-lg bg-white/80 p-3">
+              <strong>2. Pregnancy Tracking Form</strong>
+              <span className="mt-1 block text-xs text-blue-700">
+                Individual mother details, home visits, ANC, and delivery.
+              </span>
+            </li>
+            <li className="rounded-lg bg-white/80 p-3">
+              <strong>3. Postpartum &amp; Newborn Tracking Form</strong>
+              <span className="mt-1 block text-xs text-blue-700">
+                Postpartum visits, newborn details, screening, and immunization
+                dates.
+              </span>
+            </li>
+          </ol>
+        </section>
+        {/* =================================================
             HEADER
         ================================================= */}
 
@@ -2201,7 +2649,7 @@ export default function BhwMonthlyReport() {
               <FileCheck2 size={28} className="text-blue-600" />
 
               <h1 className="text-2xl font-bold text-gray-800 sm:text-3xl">
-                BHW Monthly Pregnancy Report
+                BHW Monthly Pregnancy Tracking Report
               </h1>
             </div>
 
@@ -2872,6 +3320,14 @@ export default function BhwMonthlyReport() {
           description="Automatically generated supplementary indicators."
         >
           <PostpartumSummary data={report.maternal_postpartum_indicators} />
+        </SectionCard>
+
+        <SectionCard
+          title="Postpartum & Newborn / Child Tracking"
+          icon={HeartPulse}
+          description="Automatically generated from newborn tracking and child immunization records in the BHW's active assigned areas."
+        >
+          <NewbornTrackingSummary data={report.newborn_tracking} />
         </SectionCard>
 
         <SectionCard title="Maternal Health Activities" icon={HeartPulse}>

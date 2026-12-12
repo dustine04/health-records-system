@@ -835,6 +835,228 @@ function PregnantWomanCard({ woman, index, report }) {
   );
 }
 
+function NewbornTrackingReview({ data }) {
+  const summary = data?.summary || {};
+  const records = Array.isArray(data?.records) ? data.records : [];
+
+  const summaryItems = [
+    ["Newborns with monthly activity", summary.newborns_with_activity],
+    ["Newborn screening recorded", summary.newborn_screening_done],
+    ["Exclusive breastfeeding", summary.exclusive_breastfeeding],
+    ["Home visits recorded", summary.home_visits_recorded],
+    ["Immunization records", summary.immunization_records],
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {summaryItems.map(([label, value]) => (
+          <div
+            key={label}
+            className="rounded-xl border border-gray-200 bg-white p-4"
+          >
+            <p className="text-xs text-gray-500">{label}</p>
+            <p className="mt-1 text-2xl font-bold text-gray-900">
+              {Number(value) || 0}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {records.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 text-center">
+          <Baby className="mx-auto h-8 w-8 text-gray-400" />
+          <p className="mt-2 font-medium text-gray-800">
+            No newborn or child tracking records in this report
+          </p>
+          <p className="mt-1 text-sm text-gray-500">
+            The submitted BHW report snapshot does not contain newborn tracking
+            or child immunization activity for this reporting period.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {records.map((record, index) => (
+            <article
+              key={
+                record.child_health_record_id || record.id || `newborn-${index}`
+              }
+              className="overflow-hidden rounded-xl border border-gray-200 bg-white"
+            >
+              <div className="grid grid-cols-1 gap-3 bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                <InfoItem icon={Baby} label="Child" value={record.child_name} />
+                <InfoItem
+                  icon={UserRound}
+                  label="Mother"
+                  value={record.mother_name}
+                />
+                <InfoItem
+                  icon={CalendarDays}
+                  label="Birth Date / Sex"
+                  value={`${formatDate(record.child_birth_date)} / ${record.child_sex || "—"}`}
+                />
+                <InfoItem
+                  icon={Home}
+                  label="Household / Area"
+                  value={
+                    [
+                      record.household_code,
+                      record.local_area_name,
+                      record.barangay_name,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "—"
+                  }
+                />
+              </div>
+
+              <div className="space-y-4 p-4">
+                <section>
+                  <SectionTitle
+                    icon={Baby}
+                    title="Delivery & Newborn Information"
+                    description="Details included in the BHW's submitted report snapshot."
+                  />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <InfoItem
+                      label="Place of Delivery"
+                      value={record.place_of_delivery}
+                    />
+                    <InfoItem
+                      label="Delivery Date"
+                      value={formatDate(record.delivery_date)}
+                    />
+                    <InfoItem
+                      label="Birth Weight (kg)"
+                      value={record.birth_weight_kg ?? "—"}
+                    />
+                    <InfoItem
+                      label="Newborn Screening"
+                      value={
+                        record.newborn_screening_done
+                          ? `Done${record.newborn_screening_result ? ` — ${record.newborn_screening_result}` : ""}`
+                          : "Not recorded"
+                      }
+                    />
+                    <InfoItem
+                      label="Screening Date"
+                      value={formatDate(record.newborn_screening_date)}
+                    />
+                    <InfoItem
+                      label="Exclusive Breastfeeding"
+                      value={
+                        record.exclusive_breastfeeding
+                          ? "Yes"
+                          : "Not recorded / No"
+                      }
+                    />
+                    <InfoItem
+                      label="Family Planning Method"
+                      value={record.family_planning_method}
+                    />
+                    <InfoItem label="Remarks" value={record.remarks} />
+                  </div>
+                </section>
+
+                <section>
+                  <SectionTitle
+                    icon={Home}
+                    title="Newborn Home Visits"
+                    description="Recorded follow-up dates for the newborn."
+                  />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <InfoItem
+                      label="Within 24 Hours"
+                      value={formatDate(record.home_visit_24hrs_date)}
+                    />
+                    <InfoItem
+                      label="Within 1 Week"
+                      value={formatDate(record.home_visit_1week_date)}
+                    />
+                    <InfoItem
+                      label="Within 2–3 Weeks"
+                      value={formatDate(record.home_visit_2_3weeks_date)}
+                    />
+                    <InfoItem
+                      label="Within 4–6 Weeks"
+                      value={formatDate(record.home_visit_4_6weeks_date)}
+                    />
+                  </div>
+                </section>
+
+                <section>
+                  <SectionTitle
+                    icon={ClipboardCheck}
+                    title="Child Immunization This Month"
+                    description="Vaccinations included in the submitted monthly snapshot."
+                  />
+                  {(record.monthly_immunizations || []).length === 0 ? (
+                    <p className="rounded-lg bg-gray-50 p-3 text-sm text-gray-500">
+                      No immunization record was included for this month.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto rounded-lg border border-gray-200">
+                      <table className="min-w-full text-sm">
+                        <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
+                          <tr>
+                            <th className="px-3 py-3">Vaccination Date</th>
+                            <th className="px-3 py-3">Vaccine</th>
+                            <th className="px-3 py-3">Dose</th>
+                            <th className="px-3 py-3">Facility</th>
+                            <th className="px-3 py-3">Next Vaccine</th>
+                            <th className="px-3 py-3">Next Visit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200">
+                          {record.monthly_immunizations.map(
+                            (vaccine, vaccineIndex) => (
+                              <tr
+                                key={
+                                  vaccine.id ||
+                                  `${record.child_health_record_id}-vaccine-${vaccineIndex}`
+                                }
+                              >
+                                <td className="px-3 py-3">
+                                  {formatDate(vaccine.vaccination_date)}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {vaccine.vaccine_name || "—"}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {vaccine.dose || "—"}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {vaccine.facility || "—"}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {vaccine.next_vaccine_name || "—"}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {formatDate(vaccine.next_visit_date)}
+                                </td>
+                              </tr>
+                            ),
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      <p className="text-xs text-gray-500">
+        This section displays the newborn_tracking data saved in the BHW's
+        submitted report snapshot. It does not query or modify the child's live
+        clinical record.
+      </p>
+    </div>
+  );
+}
+
 /* ============================================================
    MAIN PAGE
 ============================================================ */
@@ -1035,6 +1257,7 @@ export default function MidwifeMonthlyReportDetails() {
 
   const monitoringSummary = reportData.monitoring_summary || {};
   const deliveriesSummary = reportData.deliveries || {};
+  const newbornTrackingData = reportData.newborn_tracking || {};
 
   /* ==========================================================
      SORT WOMEN
@@ -1655,6 +1878,19 @@ export default function MidwifeMonthlyReportDetails() {
               Postpartum monitoring statistics were not included in this report.
             </p>
           )}
+        </section>
+
+        {/* ====================================================
+            POSTPARTUM & NEWBORN / CHILD TRACKING
+        ===================================================== */}
+
+        <section className="rounded-xl border border-gray-200 bg-white p-5">
+          <SectionTitle
+            icon={Baby}
+            title="Postpartum & Newborn / Child Tracking"
+            description="Newborn tracking and child immunization details submitted by the BHW for this reporting period."
+          />
+          <NewbornTrackingReview data={newbornTrackingData} />
         </section>
 
         {/* ====================================================

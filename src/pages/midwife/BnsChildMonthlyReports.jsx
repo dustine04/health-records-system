@@ -150,6 +150,25 @@ const CHILD_MONITORING_SECTIONS = [
     ],
   },
   {
+    key: "sick",
+    title: "Sick Child Consultation & Management",
+    columns: [
+      ["child_name", "Child"],
+      ["consultation_date", "Consultation Date"],
+      ["consultation_type", "Consultation Type"],
+      ["diagnosis", "Diagnosis"],
+      ["other_diagnosis", "Other Diagnosis"],
+      ["vitamin_a_given", "Vitamin A Given"],
+      ["vitamin_a_dosage", "Vitamin A Dosage"],
+      ["ors_given", "ORS Given"],
+      ["zinc_given", "Zinc Given"],
+      ["pneumonia_treatment_status", "Pneumonia Treatment Status"],
+      ["treatment_completion_date", "Treatment Completion Date"],
+      ["referral", "Referral"],
+      ["notes", "Notes"],
+    ],
+  },
+  {
     key: "followups",
     title: "SOAP / Follow-up",
     columns: [
@@ -1109,7 +1128,9 @@ export default function BnsChildMonthlyReports() {
       );
       console.error("BNS PDF export failed:", error);
 
-      setErrorMessage(error?.message || "Unable to generate the PDF report.");
+      const message = error?.message || "Unable to generate the PDF report.";
+      setPdfError(message);
+      setErrorMessage(message);
     } finally {
       setDownloadingPdf(false);
     }

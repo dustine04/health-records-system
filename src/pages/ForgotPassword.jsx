@@ -10,6 +10,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  UserRound,
   ShieldCheck,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
@@ -19,14 +20,11 @@ const ForgotPassword = () => {
 
   const [step, setStep] = useState(1);
 
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-
-  const [generatedOtp, setGeneratedOtp] = useState("");
-  const [otpExpiresAt, setOtpExpiresAt] = useState(null);
-  const [otpAttempts, setOtpAttempts] = useState(0);
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -35,441 +33,102 @@ const ForgotPassword = () => {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  // =========================================================
-  // GENERATE OTP
-  // =========================================================
-
-  const generateOtp = () => {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+  const request = async (body) => {
+    const { data, error } = await supabase.functions.invoke(
+      "mchms-password-reset",
+      { body },
+    );
+    if (error)
+      throw new Error(
+        "Password reset service unavailable. Please try again later.",
+      );
+    return data?.ok === true;
   };
-
-  // =========================================================
-  // SEND OTP THROUGH BREVO
-  // =========================================================
-
   const handleSendOtp = async (e) => {
     e.preventDefault();
-
+    if (loading) return;
     setError("");
     setMessage("");
-
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (!cleanEmail) {
-      setError("Please enter your registered email address.");
-      return;
-    }
-
     setLoading(true);
-
     try {
-      // -----------------------------------------------------
-      // CHECK USER EMAIL
-      // -----------------------------------------------------
-
-      const { data: user, error: userError } = await supabase
-        .from("users")
-        .select(
-          `
-          id,
-          first_name,
-          middle_name,
-          last_name,
-          email,
-          is_active
-        `,
-        )
-        .eq("email", cleanEmail)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (userError) {
-        console.error(userError);
-        throw new Error("Unable to check email.");
-      }
-
-      if (!user) {
-        setError("No active account was found with this email address.");
-        setLoading(false);
-        return;
-      }
-
-      // -----------------------------------------------------
-      // GENERATE OTP
-      // -----------------------------------------------------
-
-      const newOtp = generateOtp();
-
-      // OTP expires after 10 minutes
-      const expiration = Date.now() + 10 * 60 * 1000;
-
-      setGeneratedOtp(newOtp);
-      setOtpExpiresAt(expiration);
-      setOtpAttempts(0);
-
-      // -----------------------------------------------------
-      // SEND EMAIL THROUGH BREVO
-      // -----------------------------------------------------
-
-      const brevoApiKey = import.meta.env.VITE_BREVO_API_KEY;
-      const senderEmail = import.meta.env.VITE_BREVO_SENDER_EMAIL;
-      const senderName =
-        import.meta.env.VITE_BREVO_SENDER_NAME || "City Health Office";
-
-      if (!brevoApiKey) {
-        throw new Error("Brevo API key is not configured.");
-      }
-
-      if (!senderEmail) {
-        throw new Error("Brevo sender email is not configured.");
-      }
-
-      const fullName = [user.first_name, user.middle_name, user.last_name]
-        .filter(Boolean)
-        .join(" ");
-
-      const response = await fetch("https://api.brevo.com/v3/smtp/email", {
-        method: "POST",
-
-        headers: {
-          accept: "application/json",
-          "api-key": brevoApiKey,
-          "content-type": "application/json",
-        },
-
-        body: JSON.stringify({
-          sender: {
-            name: senderName,
-            email: senderEmail,
-          },
-
-          to: [
-            {
-              email: cleanEmail,
-              name: fullName || cleanEmail,
-            },
-          ],
-
-          subject: "Password Reset Verification Code",
-
-          htmlContent: `
-              <!DOCTYPE html>
-              <html>
-                <head>
-                  <meta charset="UTF-8" />
-                  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-                  <title>Password Reset</title>
-                </head>
-
-                <body
-                  style="
-                    margin: 0;
-                    padding: 0;
-                    background-color: #f8fafc;
-                    font-family: Arial, sans-serif;
-                  "
-                >
-                  <div
-                    style="
-                      max-width: 600px;
-                      margin: 40px auto;
-                      background: #ffffff;
-                      border-radius: 16px;
-                      overflow: hidden;
-                      border: 1px solid #e2e8f0;
-                    "
-                  >
-                    <div
-                      style="
-                        background: #059669;
-                        padding: 30px;
-                        text-align: center;
-                        color: white;
-                      "
-                    >
-                      <h1 style="margin: 0;">
-                        City Health Office
-                      </h1>
-
-                      <p style="margin: 8px 0 0;">
-                        Health Records Management System
-                      </p>
-                    </div>
-
-                    <div style="padding: 35px;">
-                      <h2 style="color: #1e293b;">
-                        Password Reset
-                      </h2>
-
-                      <p style="color: #64748b;">
-                        Hello ${fullName || "User"},
-                      </p>
-
-                      <p style="color: #64748b;">
-                        We received a request to reset your password.
-                        Use the verification code below:
-                      </p>
-
-                      <div
-                        style="
-                          margin: 30px 0;
-                          padding: 20px;
-                          background: #ecfdf5;
-                          border: 1px solid #a7f3d0;
-                          border-radius: 12px;
-                          text-align: center;
-                        "
-                      >
-                        <div
-                          style="
-                            font-size: 36px;
-                            font-weight: bold;
-                            letter-spacing: 10px;
-                            color: #059669;
-                          "
-                        >
-                          ${newOtp}
-                        </div>
-                      </div>
-
-                      <p style="color: #64748b;">
-                        This verification code will expire in
-                        <strong>10 minutes</strong>.
-                      </p>
-
-                      <p style="color: #94a3b8; font-size: 13px;">
-                        If you did not request a password reset,
-                        you can safely ignore this email.
-                      </p>
-                    </div>
-
-                    <div
-                      style="
-                        padding: 20px;
-                        background: #f8fafc;
-                        text-align: center;
-                        color: #94a3b8;
-                        font-size: 12px;
-                      "
-                    >
-                      © 2026 City Health Office
-                    </div>
-                  </div>
-                </body>
-              </html>
-            `,
-
-          textContent: `
-City Health Office
-Health Records Management System
-
-Password Reset
-
-Your verification code is: ${newOtp}
-
-This code will expire in 10 minutes.
-
-If you did not request a password reset, you can safely ignore this email.
-            `,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        console.error("Brevo error:", result);
-
-        throw new Error(result?.message || "Brevo failed to send the email.");
-      }
-
-      console.log("Brevo response:", result);
-
+      const cleanEmail = email.trim().toLowerCase();
+      const cleanUsername = username.trim();
+      if (!cleanUsername) throw new Error("Enter your username.");
+      if (
+        !(await request({
+          action: "send",
+          username: cleanUsername,
+          email: cleanEmail,
+        }))
+      )
+        throw new Error("Unable to request a code.");
       setEmail(cleanEmail);
-
-      setMessage("A verification code has been sent to your registered email.");
-
+      setUsername(cleanUsername);
+      setOtp("");
       setStep(2);
-    } catch (err) {
-      console.error("Send OTP error:", err);
-
-      setError(
-        err.message || "Unable to send verification code. Please try again.",
+      setMessage(
+        "If an eligible account exists, a verification code will be sent. Check your inbox and spam folder.",
       );
+    } catch (err) {
+      setError(err.message);
     } finally {
       setLoading(false);
     }
   };
-
-  // =========================================================
-  // VERIFY OTP
-  // =========================================================
-
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
-
+    if (loading) return;
     setError("");
     setMessage("");
-
-    if (!otp.trim()) {
-      setError("Please enter the verification code.");
-      return;
-    }
-
-    if (otp.length !== 6) {
-      setError("The verification code must contain 6 digits.");
-      return;
-    }
-
-    // Check attempts
-    if (otpAttempts >= 5) {
-      setError(
-        "Too many incorrect attempts. Please request a new verification code.",
-      );
-      return;
-    }
-
-    // Check expiration
-    if (!otpExpiresAt || Date.now() > otpExpiresAt) {
-      setError("The verification code has expired. Please request a new code.");
-      return;
-    }
-
     setLoading(true);
-
     try {
-      if (otp !== generatedOtp) {
-        setOtpAttempts((prev) => prev + 1);
-
-        const remaining = 4 - otpAttempts;
-
-        if (remaining > 0) {
-          setError(
-            `Invalid verification code. ${remaining} attempt${
-              remaining === 1 ? "" : "s"
-            } remaining.`,
-          );
-        } else {
-          setError(
-            "Too many incorrect attempts. Please request a new verification code.",
-          );
-        }
-
-        return;
-      }
-
-      setMessage("Verification successful. You can now create a new password.");
-
+      if (!(await request({ action: "verify", username, email, otp })))
+        throw new Error(
+          "Invalid or expired code. Request a new code if needed.",
+        );
       setStep(3);
+      setMessage("Verification successful.");
     } catch (err) {
-      console.error(err);
-      setError("Unable to verify the code.");
+      setError(err.message);
     } finally {
       setLoading(false);
     }
   };
-
-  // =========================================================
-  // RESET PASSWORD
-  // =========================================================
-
   const handleResetPassword = async (e) => {
     e.preventDefault();
-
+    if (loading) return;
     setError("");
     setMessage("");
-
-    if (!newPassword || !confirmPassword) {
-      setError("Please complete both password fields.");
+    if (
+      newPassword.length < 12 ||
+      newPassword.length > 128 ||
+      newPassword !== confirmPassword
+    ) {
+      setError("Use 12–128 characters and matching passwords.");
       return;
     }
-
-    if (newPassword.length < 6) {
-      setError("Password must be at least 6 characters.");
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      setError("Passwords do not match.");
-      return;
-    }
-
-    // Make sure OTP was verified
-    if (otp !== generatedOtp) {
-      setError("Please verify your OTP first.");
-      setStep(2);
-      return;
-    }
-
-    // Make sure OTP hasn't expired
-    if (!otpExpiresAt || Date.now() > otpExpiresAt) {
-      setError("Your verification code has expired.");
-      setStep(2);
-      return;
-    }
-
     setLoading(true);
-
     try {
-      // -----------------------------------------------------
-      // FIND USER
-      // -----------------------------------------------------
-
-      const { data: user, error: findError } = await supabase
-        .from("users")
-        .select("id")
-        .eq("email", email.trim().toLowerCase())
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (findError) {
-        console.error(findError);
-        throw new Error("Unable to find your account.");
-      }
-
-      if (!user) {
-        throw new Error("Account not found.");
-      }
-
-      // -----------------------------------------------------
-      // UPDATE PASSWORD
-      // -----------------------------------------------------
-
-      const { error: updateError } = await supabase
-        .from("users")
-        .update({
+      if (
+        !(await request({
+          action: "reset",
+          username,
+          email,
+          otp,
           password: newPassword,
-        })
-        .eq("id", user.id);
-
-      if (updateError) {
-        console.error(updateError);
-
-        throw new Error(
-          "Unable to update your password. Please check your database permissions.",
-        );
-      }
-
-      // Clear OTP information
-      setGeneratedOtp("");
+        }))
+      )
+        throw new Error("Reset rejected. Request a new verification code.");
       setOtp("");
-      setOtpExpiresAt(null);
-      setOtpAttempts(0);
-
+      setNewPassword("");
+      setConfirmPassword("");
       setStep(4);
     } catch (err) {
-      console.error("Reset password error:", err);
-
-      setError(
-        err.message || "Unable to update your password. Please try again.",
-      );
+      setError(err.message);
     } finally {
       setLoading(false);
     }
   };
-
-  // =========================================================
-  // BACK BUTTON
-  // =========================================================
 
   const goBack = () => {
     if (step === 1) {
@@ -580,6 +239,7 @@ If you did not request a password reset, you can safely ignore this email.
           <button
             type="button"
             onClick={goBack}
+            disabled={loading}
             className="flex items-center gap-2 text-sm text-slate-500 hover:text-emerald-600 transition mb-8"
           >
             <ArrowLeft size={17} />
@@ -604,8 +264,8 @@ If you did not request a password reset, you can safely ignore this email.
                 </h2>
 
                 <p className="mt-2 text-slate-500">
-                  Enter your registered email address and we'll send you a
-                  verification code.
+                  Enter your username and registered email address and we'll
+                  send you a verification code.
                 </p>
               </>
             )}
@@ -622,6 +282,9 @@ If you did not request a password reset, you can safely ignore this email.
 
                 <p className="mt-1 font-semibold text-emerald-600 break-all">
                   {email}
+                  <span className="block text-slate-500">
+                    Account: {username}
+                  </span>
                 </p>
               </>
             )}
@@ -674,6 +337,31 @@ If you did not request a password reset, you can safely ignore this email.
           {step === 1 && (
             <form onSubmit={handleSendOtp} className="space-y-5">
               <div>
+                <label
+                  htmlFor="reset-username"
+                  className="block text-sm font-medium text-slate-700 mb-2"
+                >
+                  Username
+                </label>
+                <div className="relative">
+                  <UserRound
+                    size={19}
+                    className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    id="reset-username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                    disabled={loading}
+                    maxLength={254}
+                    autoComplete="username"
+                    placeholder="Enter your username"
+                    className="w-full rounded-xl border border-slate-200 bg-white pl-11 pr-4 py-3.5 outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+              <div>
                 <label className="block text-sm font-medium text-slate-700 mb-2">
                   Registered Email
                 </label>
@@ -686,6 +374,7 @@ If you did not request a password reset, you can safely ignore this email.
 
                   <input
                     type="email"
+                    disabled={loading}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="Enter your email"
@@ -760,6 +449,7 @@ If you did not request a password reset, you can safely ignore this email.
 
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => {
                   setStep(1);
                   setOtp("");
@@ -768,7 +458,7 @@ If you did not request a password reset, you can safely ignore this email.
                 }}
                 className="w-full text-sm text-emerald-600 hover:text-emerald-700 font-medium"
               >
-                Use a different email
+                Request a new code or use a different account
               </button>
             </form>
           )}
@@ -856,7 +546,7 @@ If you did not request a password reset, you can safely ignore this email.
                   Password requirements
                 </p>
 
-                <p>• At least 6 characters</p>
+                <p>• 12–128 characters</p>
                 <p>• Both passwords must match</p>
               </div>
 

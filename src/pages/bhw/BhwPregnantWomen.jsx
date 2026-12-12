@@ -7,6 +7,7 @@ import {
   Edit,
   Archive,
   ArchiveRestore,
+  ShieldCheck,
   X,
   Save,
   Eye,
@@ -51,6 +52,10 @@ async function syncCombined(userId) {
   if (!token) throw new Error("Please sign in again before synchronizing.");
   for (const row of await combinedRows(userId)) {
     if (!navigator.onLine) return;
+    if (!row.args.p_head)
+      throw new Error(
+        "Legacy pending registration lacks head details. Reconcile with IT before syncing.",
+      );
     // Claim atomically across tabs. Never blindly replay an uncertain RPC.
     const claimed = await combinedDB.transaction(
       "rw",
@@ -68,7 +73,7 @@ async function syncCombined(userId) {
     );
     if (!claimed) continue;
     try {
-      const { error } = await supabase.rpc("register_bhw_household_pregnancy", {
+      const { error } = await supabase.rpc("mchms_register_woman_household", {
         p_token: token,
         ...row.args,
       });
@@ -98,10 +103,99 @@ const today = () => {
   return `${year}-${month}-${day}`;
 };
 
+const HEAD_FIELDS = [
+  "first_name",
+  "middle_name",
+  "last_name",
+  "birth_date",
+  "sex",
+  "civil_status",
+  "contact_number",
+];
+const CIVIL = [
+  "Single",
+  "Married",
+  "Common Law",
+  "Widowed",
+  "Separated",
+  "Divorced",
+];
+const headPayload = (f) =>
+  Object.fromEntries(
+    HEAD_FIELDS.map((k) => [k, String(f[`head_${k}`] ?? "").trim() || null]),
+  );
+const headName = (h) =>
+  [h.first_name, h.middle_name, h.last_name].filter(Boolean).join(" ");
+function validHead(h) {
+  return (
+    h.first_name &&
+    h.last_name &&
+    h.birth_date &&
+    h.birth_date >= "1900-01-01" &&
+    h.birth_date <= new Date().toISOString().slice(0, 10) &&
+    ["Male", "Female"].includes(h.sex) &&
+    CIVIL.includes(h.civil_status) &&
+    (!h.contact_number || /^09[0-9]{9}$/.test(h.contact_number))
+  );
+}
+function HeadFields({ values, onChange }) {
+  return (
+    <div className="md:col-span-2 rounded-xl border border-teal-200 p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div className="md:col-span-2">
+        <h4 className="font-semibold">Household Head Information</h4>
+        <p className="text-xs text-gray-500">
+          Automatically registered as the first household resident.
+        </p>
+      </div>
+      {HEAD_FIELDS.map((k) => (
+        <label key={k} className="text-sm">
+          {k.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())}
+          {!["middle_name", "contact_number"].includes(k) && " *"}
+          {k === "sex" || k === "civil_status" ? (
+            <select
+              name={`head_${k}`}
+              value={values[`head_${k}`] || ""}
+              onChange={onChange}
+              required
+              className="w-full rounded-lg border p-2"
+            >
+              <option value="">Select</option>
+              {(k === "sex" ? ["Male", "Female"] : CIVIL).map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              name={`head_${k}`}
+              value={values[`head_${k}`] || ""}
+              onChange={onChange}
+              type={k === "birth_date" ? "date" : "text"}
+              required={!["middle_name", "contact_number"].includes(k)}
+              maxLength={k === "contact_number" ? 11 : undefined}
+              pattern={k === "contact_number" ? "09[0-9]{9}" : undefined}
+              className="w-full rounded-lg border p-2"
+            />
+          )}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 const emptyForm = () => ({
   registration_mode: "existing",
   household_code: "",
   household_head: "",
+  woman_is_head: false,
+  relationship_to_head: "",
+  head_first_name: "",
+  head_middle_name: "",
+  head_last_name: "",
+  head_birth_date: "",
+  head_sex: "",
+  head_civil_status: "",
+  head_contact_number: "",
+
   local_area_id: "",
   address: "",
   household_contact: "",
@@ -152,10 +246,7 @@ const recordTab = (r) =>
     : completedStatuses.includes(r.status)
       ? "completed"
       : "ongoing";
-const canArchive = (r) =>
-  completedStatuses.includes(r.status) &&
-  Boolean(r.archive_cleared_at && r.archive_cleared_by) &&
-  !r._pending;
+const canArchive = (r) => completedStatuses.includes(r.status) && !r._pending;
 
 const getFullName = (person) => {
   if (!person) return "Unknown";
@@ -501,6 +592,29 @@ export default function BhwPregnantWomen() {
   const [archiveReason, setArchiveReason] = useState("");
   const archiveLock = useRef(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
+  const [authorizedIds, setAuthorizedIds] = useState(null);
+  const refreshAuthorizations = useCallback(async () => {
+    setAuthorizedIds(null);
+    const token = sessionStorage.getItem("mchms_session_token");
+    if (!token || !navigator.onLine) return;
+    const { data, error } = await supabase.rpc(
+      "bhw_list_archived_pregnancies",
+      { p_token: token },
+    );
+    if (error) throw error;
+    setAuthorizedIds(
+      new Set(
+        (data || [])
+          .filter((r) => r.deletion_authorized)
+          .map((r) => String(r.id)),
+      ),
+    );
+  }, []);
+  useEffect(() => {
+    if (archiveTab === "archived" && online) {
+      refreshAuthorizations().catch((e) => setOfflineError(e.message));
+    } else setAuthorizedIds(null);
+  }, [archiveTab, online, refreshAuthorizations]);
 
   const [showModal, setShowModal] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
@@ -998,8 +1112,16 @@ export default function BhwPregnantWomen() {
         );
       if (!String(form.household_code ?? "").trim())
         errors.push("Household code is required.");
-      if (!String(form.household_head ?? "").trim())
-        errors.push("Household head is required.");
+      if (!form.woman_is_head && !validHead(headPayload(form)))
+        errors.push("Complete valid household head details.");
+      if (!CIVIL.includes(form.civil_status))
+        errors.push("Select woman civil status.");
+      if (
+        !form.woman_is_head &&
+        (!String(form.relationship_to_head || "").trim() ||
+          /^(head|household head)$/i.test(form.relationship_to_head.trim()))
+      )
+        errors.push("Specify relationship to household head.");
       if (!String(form.first_name ?? "").trim())
         errors.push("First name is required.");
       if (!String(form.last_name ?? "").trim())
@@ -1116,12 +1238,21 @@ export default function BhwPregnantWomen() {
         const args = {
           p_household: {
             household_code: form.household_code.trim(),
-            household_head: form.household_head.trim(),
+            household_head: headName(
+              form.woman_is_head ? form : headPayload(form),
+            ),
             local_area_id: Number(form.local_area_id),
             address: form.address.trim() || null,
             contact_number: form.household_contact.trim() || null,
           },
-          p_resident: {
+          p_head: headPayload(form),
+          p_woman_is_head: Boolean(form.woman_is_head),
+          p_woman: {
+            sex: "Female",
+            civil_status: form.civil_status,
+            relationship_to_head: form.woman_is_head
+              ? "Household Head"
+              : form.relationship_to_head.trim(),
             first_name: form.first_name.trim(),
             middle_name: form.middle_name.trim() || null,
             last_name: form.last_name.trim(),
@@ -1225,13 +1356,60 @@ export default function BhwPregnantWomen() {
   // DELETE RECORD
   // =========================================================
 
+  const authorizeIT = async (record) => {
+    if (
+      user?.role !== "bhw" ||
+      !record.is_archived ||
+      record._pending ||
+      archiveLock.current ||
+      syncing ||
+      !navigator.onLine
+    )
+      return;
+    archiveLock.current = true;
+    setArchiveBusy(true);
+    try {
+      if (pending || (await readPendingPregnancyChanges(user.id)).length)
+        throw new Error("Synchronize pending pregnancy changes first.");
+      const token = sessionStorage.getItem("mchms_session_token");
+      if (!token) throw new Error("Please sign in again.");
+      const reason = window.prompt(
+        "Reason for authorizing IT deletion (at least 10 characters):",
+      );
+      if (reason === null) return;
+      if (reason.trim().length < 10)
+        throw new Error("Enter a reason of at least 10 characters.");
+      if (
+        !window.confirm(
+          "Authorize IT to review permanent deletion of this pregnancy episode and its related monitoring records? The mother and household are not included.",
+        )
+      )
+        return;
+      const { error } = await supabase.rpc("authorize_archived_deletion", {
+        p_token: token,
+        p_kind: "pregnancy",
+        p_id: record.id,
+        p_reason: reason.trim(),
+      });
+      if (error) throw error;
+      alert("IT deletion authorized. The pregnancy remains archived.");
+      await refreshAuthorizations();
+    } catch (error) {
+      alert(error.message || "Unable to authorize deletion.");
+    } finally {
+      archiveLock.current = false;
+      setArchiveBusy(false);
+    }
+  };
+
   const handleArchive = async (record, restore = false) => {
     if (!user?.id || user.role !== "bhw" || archiveLock.current || syncing)
       return;
     if (!navigator.onLine)
       return alert("Connect to the internet before archiving or restoring.");
     if (!restore && !canArchive(record))
-      return alert("Completed pregnancy and Midwife clearance are required.");
+      return alert("Only completed, synchronized pregnancies can be archived.");
+    if (record._pending) return alert("Synchronize this record first.");
     if (restore && !window.confirm("Restore this pregnancy record?")) return;
     if (!restore && !archiveReason.trim()) return;
     archiveLock.current = true;
@@ -1247,6 +1425,7 @@ export default function BhwPregnantWomen() {
       setArchiveTarget(null);
       setArchiveReason("");
       await applyCache(await refreshPregnancyCache(user.id));
+      if (archiveTab === "archived") await refreshAuthorizations();
     } catch (error) {
       alert(error.message || "Unable to process archive change.");
     } finally {
@@ -1725,11 +1904,20 @@ export default function BhwPregnantWomen() {
                               " ",
                             )}
                           </span>
+                          {record.is_archived && (
+                            <p className="mt-1 text-xs text-slate-600">
+                              {authorizedIds === null
+                                ? "Authorization status unavailable"
+                                : authorizedIds.has(String(record.id))
+                                  ? "IT deletion authorized"
+                                  : "Not authorized for deletion"}
+                            </p>
+                          )}
                           {!record.is_archived &&
                             completedStatuses.includes(record.status) &&
                             !canArchive(record) && (
                               <p className="mt-1 text-xs text-amber-700">
-                                Awaiting clearance or sync
+                                Awaiting synchronization
                               </p>
                             )}
                         </td>
@@ -1763,6 +1951,7 @@ export default function BhwPregnantWomen() {
                                 archiveBusy ||
                                 syncing ||
                                 !online ||
+                                record._pending ||
                                 (!record.is_archived && !canArchive(record))
                               }
                               onClick={() =>
@@ -1777,7 +1966,7 @@ export default function BhwPregnantWomen() {
                                   ? "Restore"
                                   : canArchive(record)
                                     ? "Archive"
-                                    : "Requires completed pregnancy and Midwife clearance"
+                                    : "Requires a completed, synchronized pregnancy"
                               }
                             >
                               {record.is_archived ? (
@@ -1786,6 +1975,25 @@ export default function BhwPregnantWomen() {
                                 <Archive size={18} />
                               )}
                             </button>
+                            {record.is_archived && (
+                              <button
+                                type="button"
+                                disabled={
+                                  archiveBusy ||
+                                  syncing ||
+                                  !online ||
+                                  record._pending ||
+                                  pending > 0 ||
+                                  authorizedIds === null ||
+                                  authorizedIds.has(String(record.id))
+                                }
+                                onClick={() => authorizeIT(record)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                              >
+                                <ShieldCheck size={16} /> Authorize IT for
+                                Deletion
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1916,9 +2124,37 @@ export default function BhwPregnantWomen() {
                               ))}
                             </select>
                           </div>
+                          <label className="md:col-span-2 flex gap-2">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(form.woman_is_head)}
+                              onChange={(e) =>
+                                setForm((f) => ({
+                                  ...f,
+                                  woman_is_head: e.target.checked,
+                                }))
+                              }
+                            />{" "}
+                            Woman is the household head
+                          </label>
+                          {!form.woman_is_head && (
+                            <>
+                              <HeadFields
+                                values={form}
+                                onChange={handleChange}
+                              />
+                              <FormField
+                                name="relationship_to_head"
+                                label="Woman relationship to head"
+                                value={form.relationship_to_head}
+                                onChange={handleChange}
+                                required
+                              />
+                            </>
+                          )}
                           {[
                             ["household_code", "Household Code", true],
-                            ["household_head", "Household Head", true],
+
                             ["address", "Address", false],
                             ["household_contact", "Household Contact", false],
                             ["first_name", "First Name", true],

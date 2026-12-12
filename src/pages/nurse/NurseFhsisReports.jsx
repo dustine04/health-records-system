@@ -10,7 +10,7 @@ import {
   HeartPulse,
   LoaderCircle,
   MessageSquare,
-  Printer,
+  Download,
   RefreshCw,
   Search,
   Users,
@@ -19,6 +19,7 @@ import {
 
 import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
+import { downloadMidwifeNurseFhsisPdf } from "../../utils/midwifeNurseFhsisPdf";
 
 const MONTHS = [
   "January",
@@ -545,23 +546,33 @@ function BnsChildIndicators({ data }) {
   );
 }
 
-function MaternalPostpartumIndicators({ data }) {
+function PostpartumIndicators({ data }) {
   const pp = data?.maternal_postpartum_indicators;
-  const available = Number(pp?.included_source_reports) > 0;
+  const available = Number(pp?.included_source_reports) > 0 && !pp?.overlap;
   return (
-    <div className="mt-5 space-y-3 border-t border-slate-200 pt-4">
-      <h4 className="text-sm font-bold text-slate-800">
+    <div className="mt-5 space-y-2">
+      <h4 className="font-bold text-slate-800">
         Maternal Postpartum Monitoring (Supplementary)
       </h4>
       <p className="text-xs text-slate-600">
-        {available
-          ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} reviewed BHW reports included.`
-          : "Postpartum data unavailable in this report."}
+        {pp
+          ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} BHW source reports included.`
+          : "No saved postpartum snapshot."}{" "}
+        {pp?.unknown_source_coverage && "Some source counts are unknown."}
       </p>
-      {Number(pp?.excluded_source_reports) > 0 && (
-        <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">
-          Incomplete coverage: {pp.excluded_source_reports} source reports
-          excluded.
+      {pp?.included_district_reports != null && (
+        <p className="text-xs text-slate-600">
+          District reports with data: {pp.included_district_reports} of{" "}
+          {pp.total_district_reports} approved reports.
+        </p>
+      )}
+      {(!available ||
+        pp?.coverage === "partial" ||
+        Number(pp?.excluded_source_reports) > 0) && (
+        <p className="text-sm text-amber-800">
+          {pp?.overlap
+            ? "Overlapping visit IDs detected; combined postpartum totals withheld."
+            : "Incomplete or unavailable postpartum coverage. Available totals may not represent the full district."}
         </p>
       )}
       <DataTable
@@ -575,13 +586,13 @@ function MaternalPostpartumIndicators({ data }) {
         }))}
       />
       {Array.isArray(pp?.cutoff_dates) && pp.cutoff_dates.length > 0 && (
-        <p className="text-xs text-slate-600">
+        <p className="text-xs text-slate-500">
           Follow-up cutoffs: {pp.cutoff_dates.join(", ")}.
         </p>
       )}
-      <p className="text-xs leading-5 text-slate-600">
-        Mother counts are summed source counts, not unique district patients.
-        Review statuses reflect source generation.
+      <p className="text-xs text-slate-500">
+        Mother counts are summed source counts, not unique patients. Review
+        statuses reflect source generation.
       </p>
     </div>
   );
@@ -649,7 +660,8 @@ function FhsisReportDocument({
   midwife,
   nurse,
   districtName,
-  onPrint,
+  onDownloadPdf,
+  downloadingPdf,
 }) {
   const data = isObject(report.report_data) ? report.report_data : {};
 
@@ -726,20 +738,22 @@ function FhsisReportDocument({
         <div>
           <h3 className="font-bold text-slate-900">FHSIS Report Preview</h3>
           <p className="text-sm text-slate-500">
-            Print this formatted report or save it as a PDF.
+            Download this consolidated report as a PDF.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => {
-            onPrint?.();
-            window.print();
-          }}
+          onClick={onDownloadPdf}
+          disabled={downloadingPdf}
           className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
         >
-          <Printer size={17} />
-          Print / Save as PDF
+          {downloadingPdf ? (
+            <LoaderCircle size={17} className="animate-spin" />
+          ) : (
+            <Download size={17} />
+          )}
+          {downloadingPdf ? "Generating PDF..." : "Download PDF"}
         </button>
       </div>
 
@@ -792,6 +806,28 @@ function FhsisReportDocument({
             </p>
             <p className="font-semibold">FHSIS-{report.id}</p>
           </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide text-slate-500">
+              Forwarded to CHO
+            </p>
+            <p className="font-semibold">{formatDate(report.forwarded_at)}</p>
+          </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide text-slate-500">
+              CHO Final Decision
+            </p>
+            <p className="font-semibold">
+              {report.status === "cho_approved"
+                ? "Final Approved"
+                : report.status === "returned_by_cho"
+                  ? "Returned for Correction"
+                  : report.status === "forwarded_to_cho"
+                    ? "Awaiting CHO Review"
+                    : "Not yet forwarded to CHO"}
+            </p>
+          </div>
         </section>
 
         <ReportSection
@@ -831,7 +867,7 @@ function FhsisReportDocument({
           description="Consolidated maternal and community indicators submitted by BHW workers."
         >
           <ObjectIndicators data={bhwData} sections={BHW_INDICATORS} />
-          <MaternalPostpartumIndicators data={bhwData} />
+          <PostpartumIndicators data={bhwData} />
         </ReportSection>
 
         <ReportSection
@@ -859,6 +895,28 @@ function FhsisReportDocument({
             data={isObject(bhwData.records) ? bhwData.records : bhwData}
           />
         </ReportSection>
+
+        {report.review_notes && (
+          <ReportSection
+            number="VII"
+            title="Nurse Review Notes"
+            description="Review comments recorded by the District Nurse."
+          >
+            <p className="whitespace-pre-wrap text-sm">{report.review_notes}</p>
+          </ReportSection>
+        )}
+
+        {report.cho_review_notes && (
+          <ReportSection
+            number="VIII"
+            title="CHO Final Review Notes"
+            description="Final decision notes recorded by CHO/Admin."
+          >
+            <p className="whitespace-pre-wrap text-sm">
+              {report.cho_review_notes}
+            </p>
+          </ReportSection>
+        )}
 
         <section className="grid grid-cols-1 gap-8 border border-slate-300 p-5 sm:grid-cols-2">
           <div>
@@ -907,10 +965,84 @@ function ReportDetailsModal({
   onReturn,
   onForward,
   actionLoading,
-  onPrint,
 }) {
   const [returnNotes, setReturnNotes] = useState("");
   const [showReturnForm, setShowReturnForm] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState("");
+
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    setPdfError("");
+    try {
+      await verifyReportActor(nurse);
+      if (
+        String(report.nurse_id) !== String(nurse.id) ||
+        String(report.district_id) !== String(nurse.district_id)
+      ) {
+        throw new Error("You are not authorized to download this report.");
+      }
+      const data = isObject(report.report_data) ? report.report_data : {};
+      const snapshot = isObject(report.source_snapshot)
+        ? report.source_snapshot
+        : {};
+      const sourceCounts = isObject(data.source_counts)
+        ? data.source_counts
+        : {};
+      const bnsCount =
+        sourceCounts.bns_child_monthly_reports ??
+        sourceCounts.bns ??
+        (Array.isArray(snapshot.bns_child_monthly_reports)
+          ? snapshot.bns_child_monthly_reports.length
+          : Array.isArray(snapshot.bns_reports)
+            ? snapshot.bns_reports.length
+            : 0);
+      const bhwCount =
+        sourceCounts.bhw_monthly_reports ??
+        sourceCounts.bhw ??
+        (Array.isArray(snapshot.bhw_monthly_reports)
+          ? snapshot.bhw_monthly_reports.length
+          : Array.isArray(snapshot.bhw_reports)
+            ? snapshot.bhw_reports.length
+            : 0);
+
+      await downloadMidwifeNurseFhsisPdf({
+        month: Number(report.reporting_month),
+        year: Number(report.reporting_year),
+        districtName:
+          districtName ||
+          (typeof data.district === "string" ? data.district : "District"),
+        midwifeName:
+          typeof data.prepared_by === "string" && data.prepared_by.trim()
+            ? data.prepared_by
+            : midwife
+              ? displayName(midwife)
+              : `Midwife #${report.midwife_id}`,
+        nurseName: nurse ? displayName(nurse) : `Nurse #${report.nurse_id}`,
+        bnsTotals: isObject(data.bns_child_indicators)
+          ? data.bns_child_indicators
+          : {},
+        bhwTotals: isObject(data.bhw_maternal_community_indicators)
+          ? data.bhw_maternal_community_indicators
+          : {},
+        bnsCount: Number(bnsCount) || 0,
+        bhwCount: Number(bhwCount) || 0,
+      });
+      void writeNurseFhsisAudit(
+        nurse,
+        "nurse_fhsis_report_pdf_generated",
+        report,
+        "success",
+        { output: "pdf" },
+      );
+    } catch (err) {
+      console.error("Nurse FHSIS PDF export failed:", err);
+      setPdfError(err?.message || "Unable to download this report as PDF.");
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const canProcess = report.status === "submitted";
   const canForward = report.status === "reviewed";
@@ -944,7 +1076,7 @@ function ReportDetailsModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={actionLoading}
+            disabled={actionLoading || downloadingPdf}
             className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
             aria-label="Close report"
           >
@@ -983,25 +1115,22 @@ function ReportDetailsModal({
             </div>
           </div>
 
-          {report.review_notes && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 print:hidden">
-              <div className="flex items-center gap-2 font-semibold text-amber-900">
-                <MessageSquare size={17} />
-                Nurse Review Comments
-              </div>
-              <p className="mt-2 whitespace-pre-wrap text-sm text-amber-900">
-                {report.review_notes}
-              </p>
-            </div>
-          )}
-
           <FhsisReportDocument
             report={report}
             midwife={midwife}
             nurse={nurse}
             districtName={districtName}
-            onPrint={onPrint}
+            onDownloadPdf={handleDownloadPdf}
+            downloadingPdf={downloadingPdf}
           />
+          {pdfError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700"
+            >
+              {pdfError}
+            </div>
+          )}
 
           {showReturnForm && canProcess && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 print:hidden">
@@ -1187,6 +1316,7 @@ export default function NurseFhsisReports() {
             "forwarded_by",
             "forwarded_at",
             "review_notes",
+            "cho_review_notes",
             "created_at",
             "updated_at",
           ].join(", "),
@@ -1293,18 +1423,6 @@ export default function NurseFhsisReports() {
     void writeNurseFhsisAudit(user, "nurse_fhsis_report_viewed", report);
   };
 
-  const printReport = (report) => {
-    void writeNurseFhsisAudit(
-      user,
-      "nurse_fhsis_report_print_requested",
-      report,
-      "success",
-      {
-        output: "browser_print_or_save_pdf",
-      },
-    );
-  };
-
   const refreshReports = async () => {
     if (!user) return;
 
@@ -1401,6 +1519,7 @@ export default function NurseFhsisReports() {
             "forwarded_by",
             "forwarded_at",
             "review_notes",
+            "cho_review_notes",
             "created_at",
             "updated_at",
           ].join(", "),
@@ -1908,7 +2027,6 @@ export default function NurseFhsisReports() {
           onReview={() => processReport("reviewed")}
           onReturn={(notes) => processReport("returned", notes)}
           onForward={() => processReport("forwarded_to_cho")}
-          onPrint={() => printReport(selectedReport)}
           actionLoading={actionLoading}
         />
       )}

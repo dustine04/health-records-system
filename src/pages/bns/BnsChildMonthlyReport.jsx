@@ -82,6 +82,7 @@ function createEmptyMonitoring() {
     micronutrients: [],
     deworming: [],
     followups: [],
+    sick: [],
   };
 }
 function createEmptyCategory() {
@@ -177,6 +178,25 @@ const monitoringReportSections = [
     ],
   },
   {
+    key: "sick",
+    title: "Sick Child Consultation & Management",
+    columns: [
+      ["child_name", "Child"],
+      ["consultation_date", "Consultation Date"],
+      ["consultation_type", "Consultation Type"],
+      ["diagnosis", "Diagnosis"],
+      ["other_diagnosis", "Other Diagnosis"],
+      ["vitamin_a_given", "Vitamin A Given"],
+      ["vitamin_a_dosage", "Vitamin A Dosage"],
+      ["ors_given", "ORS Given"],
+      ["zinc_given", "Zinc Given"],
+      ["pneumonia_treatment_status", "Pneumonia Treatment Status"],
+      ["treatment_completion_date", "Treatment Completion Date"],
+      ["referral", "Referral"],
+      ["notes", "Notes"],
+    ],
+  },
+  {
     key: "followups",
     title: "SOAP / Follow-up",
     columns: [
@@ -209,6 +229,7 @@ export default function BnsChildMonthlyReport() {
     micronutrients: [],
     deworming: [],
     followups: [],
+    sick: [],
   });
   const [loadingMonitoring, setLoadingMonitoring] = useState(false);
   const [barangays, setBarangays] = useState([]);
@@ -219,8 +240,8 @@ export default function BnsChildMonthlyReport() {
   const [reportId, setReportId] = useState(null);
   const [loadedReportKey, setLoadedReportKey] = useState(null);
   const reportKey = `${user?.id}:${selectedBarangayId}:${reportYear}:${reportMonth}`;
-  const reportLocked = status === "submitted" || status === "approved";
   const [status, setStatus] = useState("draft");
+  const reportLocked = status === "submitted" || status === "approved";
   const [reviewNotes, setReviewNotes] = useState("");
   const [reportData, setReportData] = useState(createEmptyReportData());
   const [message, setMessage] = useState("");
@@ -521,6 +542,7 @@ export default function BnsChildMonthlyReport() {
         micronutrients: [],
         deworming: [],
         followups: [],
+        sick: [],
       });
       return;
     }
@@ -536,6 +558,7 @@ export default function BnsChildMonthlyReport() {
       micronutrients: [],
       deworming: [],
       followups: [],
+      sick: [],
     };
     try {
       setLoadingMonitoring(true);
@@ -581,12 +604,13 @@ export default function BnsChildMonthlyReport() {
           .gte("monitoring_date", startDate)
           .lte("monitoring_date", endDate)
           .order("monitoring_date", { ascending: false }),
+        // Load the child's full immunization history for the register.
+        // The Immunization Date columns must show the recorded dates for
+        // each vaccine dose, even when the dose was given in an earlier month.
         supabase
           .from("child_immunization")
           .select("*")
           .in("child_health_record_id", healthRecordIds)
-          .gte("vaccination_date", startDate)
-          .lte("vaccination_date", endDate)
           .order("vaccination_date", { ascending: false }),
         supabase
           .from("child_feeding")
@@ -616,6 +640,13 @@ export default function BnsChildMonthlyReport() {
           .gte("followup_date", startDate)
           .lte("followup_date", endDate)
           .order("followup_date", { ascending: false }),
+        supabase
+          .from("child_sick_consultations")
+          .select("*")
+          .in("child_health_record_id", healthRecordIds)
+          .gte("consultation_date", startDate)
+          .lte("consultation_date", endDate)
+          .order("consultation_date", { ascending: false }),
       ]);
 
       const labels = [
@@ -626,6 +657,7 @@ export default function BnsChildMonthlyReport() {
         "Micronutrients",
         "Deworming",
         "Follow-ups",
+        "Sick-child consultations",
       ];
       results.forEach((result, index) => {
         if (result.error)
@@ -646,6 +678,8 @@ export default function BnsChildMonthlyReport() {
                 .filter(Boolean)
                 .join(" ")
             : "Unknown child",
+          // Sex is stored on the linked residents record.
+          child_sex: child?.sex || record.sex || "",
         };
       };
       const newbornDateFields = [
@@ -675,6 +709,7 @@ export default function BnsChildMonthlyReport() {
         micronutrients: (results[4].data || []).map(attachChild),
         deworming: (results[5].data || []).map(attachChild),
         followups: (results[6].data || []).map(attachChild),
+        sick: (results[7].data || []).map(attachChild),
       });
     } catch (error) {
       console.error("Unable to load child monitoring report data:", error);
@@ -851,6 +886,72 @@ export default function BnsChildMonthlyReport() {
   const effectiveMonitoring = reportLocked
     ? { ...createEmptyMonitoring(), ...(reportData.child_monitoring || {}) }
     : monitoringData;
+  const registerVaccineDefinitions = [
+    ["bcg", "BCG"],
+    ["hepb", "Hep B"],
+    ["penta1", "Penta 1"],
+    ["penta2", "Penta 2"],
+    ["penta3", "Penta 3"],
+    ["opv1", "OPV 1"],
+    ["opv2", "OPV 2"],
+    ["opv3", "OPV 3"],
+    ["ipv1", "IPV 1"],
+    ["ipv2", "IPV 2"],
+    ["pcv1", "PCV 1"],
+    ["pcv2", "PCV 2"],
+    ["mcv1", "MCV1 (9 mos)"],
+    ["mcv2", "MCV2 (12 mos)"],
+  ];
+  const registerMonthStart = `${reportYear}-${String(reportMonth).padStart(2, "0")}-01`;
+  const registerMonthEnd = monthEnd(reportYear, reportMonth);
+  const registerMonthlyImmunizations = (
+    effectiveMonitoring.immunization || []
+  ).filter((record) => {
+    const date = String(record.vaccination_date || "").slice(0, 10);
+    return date >= registerMonthStart && date <= registerMonthEnd;
+  });
+  const registerVaccineCounts = registerVaccineDefinitions.map(([key]) => {
+    const matching = registerMonthlyImmunizations.filter((record) => {
+      const name = String(record.vaccine_name || "")
+        .toLowerCase()
+        .replace(/[_./()-]+/g, " ");
+      const dose = String(record.dose || "")
+        .toLowerCase()
+        .replace(/[_./()-]+/g, " ");
+      const combined = `${name} ${dose}`;
+      if (key === "bcg")
+        return name.includes("bcg") || name.includes("bacillus calmette");
+      if (key === "hepb") return /hepatitis\s*b|hep\s*b|hepb/.test(name);
+      const match = key.match(/^(penta|opv|ipv|pcv|mcv)([123])$/);
+      if (!match) return false;
+      const family = match[1];
+      const doseNumber = match[2];
+      const familyMatch =
+        family === "penta"
+          ? /pentavalent|\bpenta\b/.test(name)
+          : family === "opv"
+            ? /\bopv\b|oral polio/.test(name)
+            : family === "ipv"
+              ? /\bipv\b|inactivated polio/.test(name)
+              : family === "pcv"
+                ? /\bpcv\b|pneumococcal/.test(name)
+                : /\bmcv\b|measles|mmr/.test(name);
+      return (
+        familyMatch &&
+        new RegExp(
+          `\\b(${doseNumber}|dose ${doseNumber}|${doseNumber === "1" ? "first" : doseNumber === "2" ? "second" : "third"})\\b`,
+        ).test(combined)
+      );
+    });
+    return matching.length;
+  });
+  const registerTrackedCount = new Set(
+    Object.values(effectiveMonitoring)
+      .flat()
+      .map((record) => record.child_health_record_id)
+      .filter(Boolean)
+      .map(String),
+  ).size;
   const ready =
     loadedReportKey === reportKey &&
     !loading &&
@@ -1618,6 +1719,94 @@ export default function BnsChildMonthlyReport() {
             </div>
           )}
         </div>
+        {/* ===================================================
+            BNS MONTHLY CHILD TRACKING REGISTER
+        ================================================== */}
+        <div className="space-y-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+          <div>
+            <h2 className="font-semibold text-gray-800">
+              BNS Monthly Child Tracking and Immunization Register
+            </h2>
+            <p className="mt-1 text-sm text-gray-500">
+              Summary for {monthName} {reportYear}. Vaccine totals count
+              recorded doses within the selected month.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1500px] border-collapse text-xs">
+              <thead>
+                <tr className="bg-gray-50 text-center font-semibold text-gray-700">
+                  <th rowSpan={2} className="border p-2">
+                    Name of Assignment
+                  </th>
+                  <th colSpan={3} className="border p-2">
+                    No. of Children Tracked
+                  </th>
+                  <th colSpan={14} className="border p-2">
+                    Immunization Given
+                  </th>
+                  <th colSpan={4} className="border p-2">
+                    No. of 12-Month-Old Children
+                  </th>
+                  <th rowSpan={2} className="border p-2">
+                    Children to Track Next Month
+                  </th>
+                  <th rowSpan={2} className="border p-2">
+                    Remarks
+                  </th>
+                </tr>
+                <tr className="bg-gray-50 text-center font-semibold text-gray-700">
+                  {[
+                    "Last Month",
+                    "New",
+                    "Total",
+                    ...registerVaccineDefinitions.map(([, label]) => label),
+                    "This Month",
+                    "BCG",
+                    "Hep B",
+                    "OPV",
+                  ].map((label, index) => (
+                    <th
+                      key={`register-subheader-${index}`}
+                      className="border p-2"
+                    >
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="text-center">
+                  <td className="border p-2 text-left">
+                    {selectedBarangay?.name || "Assigned barangay"}
+                  </td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">{registerTrackedCount}</td>
+                  {registerVaccineCounts.map((count, index) => (
+                    <td
+                      key={registerVaccineDefinitions[index][0]}
+                      className="border p-2"
+                    >
+                      {count}
+                    </td>
+                  ))}
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                  <td className="border p-2">—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-gray-500">
+            Dashes indicate information not available from the current report
+            data and are not treated as zero.
+          </p>
+        </div>
+
         {/* ===================================================
             CHILD MONITORING DETAILS
         ================================================== */}
