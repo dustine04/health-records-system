@@ -910,22 +910,40 @@ export default function BnsChildMonthlyReport() {
     const date = String(record.vaccination_date || "").slice(0, 10);
     return date >= registerMonthStart && date <= registerMonthEnd;
   });
+  function getRegisterDoseNumber(value) {
+    const doseText = String(value || "")
+      .toLowerCase()
+      .replace(/[_./()-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const match = doseText.match(
+      /\b(1st|first|dose\s*1|1|2nd|second|dose\s*2|2|3rd|third|dose\s*3|3)\b/,
+    );
+    if (!match) return null;
+    const token = match[1];
+    if (/^(1st|first|dose\s*1|1)$/.test(token)) return 1;
+    if (/^(2nd|second|dose\s*2|2)$/.test(token)) return 2;
+    if (/^(3rd|third|dose\s*3|3)$/.test(token)) return 3;
+    return null;
+  }
+
+  // Count every qualifying administration row, not distinct children.
+  // The required dose field alone determines dose-specific columns.
   const registerVaccineCounts = registerVaccineDefinitions.map(([key]) => {
-    const matching = registerMonthlyImmunizations.filter((record) => {
+    return registerMonthlyImmunizations.filter((record) => {
       const name = String(record.vaccine_name || "")
         .toLowerCase()
-        .replace(/[_./()-]+/g, " ");
-      const dose = String(record.dose || "")
-        .toLowerCase()
-        .replace(/[_./()-]+/g, " ");
-      const combined = `${name} ${dose}`;
-      if (key === "bcg")
-        return name.includes("bcg") || name.includes("bacillus calmette");
-      if (key === "hepb") return /hepatitis\s*b|hep\s*b|hepb/.test(name);
+        .replace(/[_./()-]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const doseNumber = getRegisterDoseNumber(record.dose);
+      if (key === "bcg") return /\bbcg\b|bacillus calmette/.test(name);
+      if (key === "hepb")
+        return /hepatitis\s*b|\bhep\s*b\b|\bhepb\b/.test(name);
       const match = key.match(/^(penta|opv|ipv|pcv|mcv)([123])$/);
       if (!match) return false;
       const family = match[1];
-      const doseNumber = match[2];
+      const requiredDose = Number(match[2]);
       const familyMatch =
         family === "penta"
           ? /pentavalent|\bpenta\b/.test(name)
@@ -935,15 +953,9 @@ export default function BnsChildMonthlyReport() {
               ? /\bipv\b|inactivated polio/.test(name)
               : family === "pcv"
                 ? /\bpcv\b|pneumococcal/.test(name)
-                : /\bmcv\b|measles|mmr/.test(name);
-      return (
-        familyMatch &&
-        new RegExp(
-          `\\b(${doseNumber}|dose ${doseNumber}|${doseNumber === "1" ? "first" : doseNumber === "2" ? "second" : "third"})\\b`,
-        ).test(combined)
-      );
-    });
-    return matching.length;
+                : /\bmcv\b|measles|\bmmr\b/.test(name);
+      return familyMatch && doseNumber === requiredDose;
+    }).length;
   });
   const registerTrackedCount = new Set(
     Object.values(effectiveMonitoring)
@@ -1802,8 +1814,11 @@ export default function BnsChildMonthlyReport() {
             </table>
           </div>
           <p className="text-xs text-gray-500">
-            Dashes indicate information not available from the current report
-            data and are not treated as zero.
+            Immunization columns count each matching administration record in
+            the selected reporting month. Dose-specific columns use the saved
+            Dose field; records with a missing or unrecognized dose are not
+            assigned to a dose column. Dashes indicate information not available
+            from the current report data and are not treated as zero.
           </p>
         </div>
 

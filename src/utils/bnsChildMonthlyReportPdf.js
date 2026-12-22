@@ -12,122 +12,6 @@ const MONTHS = [
   "July", "August", "September", "October", "November", "December",
 ];
 
-const MONITORING_SECTIONS = [
-  {
-    key: "newborn",
-    title: "Newborn Tracking",
-    columns: [
-      ["child_name", "Child"],
-      ["delivery_date", "Delivery Date"],
-      ["place_of_delivery", "Place of Delivery"],
-      ["birth_weight_kg", "Birth Weight (kg)"],
-      ["newborn_screening_done", "Screening Done"],
-      ["newborn_screening_date", "Screening Date"],
-      ["newborn_screening_result", "Screening Result"],
-      ["exclusive_breastfeeding", "Exclusive Breastfeeding"],
-      ["remarks", "Remarks"],
-    ],
-  },
-  {
-    key: "growth",
-    title: "Growth Monitoring",
-    columns: [
-      ["child_name", "Child"],
-      ["monitoring_date", "Date"],
-      ["weight_kg", "Weight (kg)"],
-      ["height_cm", "Height (cm)"],
-      ["muac_cm", "MUAC (cm)"],
-    ],
-  },
-  {
-    key: "immunization",
-    title: "Immunization",
-    columns: [
-      ["child_name", "Child"],
-      ["vaccination_date", "Date"],
-      ["vaccine_name", "Vaccine"],
-      ["dose", "Dose"],
-      ["facility", "Facility"],
-      ["remarks", "Remarks"],
-    ],
-  },
-  {
-    key: "feeding",
-    title: "Breastfeeding and Complementary Feeding",
-    columns: [
-      ["child_name", "Child"],
-      ["record_date", "Date"],
-      ["breastfeeding_status", "Breastfeeding"],
-      ["complementary_feeding_status", "Complementary Feeding"],
-      ["feeding_notes", "Notes"],
-    ],
-  },
-  {
-    key: "micronutrients",
-    title: "Micronutrient Supplementation",
-    columns: [
-      ["child_name", "Child"],
-      ["supplementation_date", "Date"],
-      ["supplement_name", "Supplement"],
-      ["dosage", "Dosage"],
-      ["status", "Status"],
-      ["remarks", "Remarks"],
-    ],
-  },
-  {
-    key: "deworming",
-    title: "Deworming",
-    columns: [
-      ["child_name", "Child"],
-      ["deworming_date", "Date"],
-      ["medicine", "Medicine"],
-      ["dosage", "Dosage"],
-      ["status", "Status"],
-      ["remarks", "Remarks"],
-    ],
-  },
-  {
-    key: "sick",
-    title: "Sick Child Consultation & Management",
-    columns: [
-      ["child_name", "Child"],
-      ["consultation_date", "Consultation Date"],
-      ["consultation_type", "Consultation Type"],
-      ["diagnosis", "Diagnosis"],
-      ["other_diagnosis", "Other Diagnosis"],
-      ["vitamin_a_given", "Vitamin A Given"],
-      ["vitamin_a_dosage", "Vitamin A Dosage"],
-      ["ors_given", "ORS Given"],
-      ["zinc_given", "Zinc Given"],
-      ["pneumonia_treatment_status", "Pneumonia Treatment Status"],
-      ["treatment_completion_date", "Treatment Completion Date"],
-      ["referral", "Referral"],
-      ["notes", "Notes"],
-    ],
-  },
-  {
-    key: "followups",
-    title: "SOAP / Follow-up",
-    columns: [
-      ["child_name", "Child"],
-      ["followup_date", "Date"],
-      ["subjective", "Subjective"],
-      ["objective", "Objective"],
-      ["assessment", "Assessment"],
-      ["plan", "Plan"],
-      ["referral", "Referral"],
-      ["remarks", "Remarks"],
-    ],
-  },
-];
-
-const POPULATION_CATEGORIES = [
-  ["age_0_11", "0-11 months old"],
-  ["age_0_12", "0-12 months old"],
-  ["age_13_23", "13-23 months old"],
-  ["age_24_59", "24-59 months old"],
-];
-
 /* =========================================================
    HELPERS
 ========================================================= */
@@ -545,7 +429,7 @@ export async function downloadBnsChildMonthlyReportPdf({
   doc.setFontSize(10);
 
   doc.text(
-    "BNS CHILD MONTHLY MONITORING REPORT",
+    "BNS MONTHLY CHILD TRACKING AND IMMUNIZATION REPORT",
     pageWidth / 2,
     y,
     { align: "center" }
@@ -637,7 +521,7 @@ export async function downloadBnsChildMonthlyReportPdf({
      SECTION I - ACTUAL CHILD POPULATION
 ========================================================= */
 
-  drawSectionTitle("ACTUAL POPULATION " + year);
+  drawSectionTitle("ACTUAL POPULATION 2026");
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7);
@@ -964,15 +848,17 @@ export async function downloadBnsChildMonthlyReportPdf({
     immunizationRecords = asArray(data);
   }
 
+  // Keep vaccine classification identical to the Midwife Vaccine
+  // Administration Tracker: vaccine family comes from vaccine_name and
+  // dose number comes ONLY from the required dose field.
   function getVaccineKey(record) {
     const name = String(record?.vaccine_name || "").toLowerCase()
       .replace(/[_./()-]+/g, " ").replace(/\s+/g, " ").trim();
     const doseText = String(record?.dose || "").toLowerCase()
       .replace(/[_./()-]+/g, " ").replace(/\s+/g, " ").trim();
-    const combined = `${name} ${doseText}`;
-    if (/\bbcg\b|bacillus calmette/.test(name)) return "bcg";
-    if (/hepatitis\s*b|\bhep\s*b\b|\bhepb\b/.test(name)) return "hepb";
-    const doseMatch = combined.match(/\b(1st|first|dose\s*1|1|2nd|second|dose\s*2|2|3rd|third|dose\s*3|3)\b/);
+    const doseMatch = doseText.match(
+      /\b(1st|first|dose\s*1|1|2nd|second|dose\s*2|2|3rd|third|dose\s*3|3)\b/,
+    );
     let dose = null;
     if (doseMatch) {
       const token = doseMatch[1];
@@ -980,11 +866,13 @@ export async function downloadBnsChildMonthlyReportPdf({
       else if (/^(2nd|second|dose\s*2|2)$/.test(token)) dose = 2;
       else if (/^(3rd|third|dose\s*3|3)$/.test(token)) dose = 3;
     }
-    if (/pentavalent|\bpenta\b|dpt.*(?:hib|hepb)/.test(name)) return dose ? `pentavalent_${dose}` : null;
-    if (/\bopv\b|oral polio/.test(name)) return dose ? `opv_${dose}` : "opv_1";
+    if (/\bbcg\b|bacillus calmette/.test(name)) return "bcg";
+    if (/hepatitis\s*b|\bhep\s*b\b|\bhepb\b/.test(name)) return "hepb";
+    if (/pentavalent|\bpenta\b/.test(name)) return dose ? `pentavalent_${dose}` : null;
+    if (/\bopv\b|oral polio/.test(name)) return dose ? `opv_${dose}` : null;
     if (/\bipv\b|inactivated polio/.test(name)) return dose ? `ipv_${dose}` : null;
     if (/\bpcv\b|pneumococcal/.test(name)) return dose ? `pcv_${dose}` : null;
-    if (/\bmcv\b|measles|mmr/.test(name)) return dose ? `mcv_${dose}` : "mcv_1";
+    if (/\bmcv\b|measles|\bmmr\b/.test(name)) return dose ? `mcv_${dose}` : null;
     return null;
   }
 
@@ -1115,65 +1003,6 @@ export async function downloadBnsChildMonthlyReportPdf({
   );
 
   y += 8;
-
-  /* =======================================================
-     SECTION II - CHILD MONITORING ACTIVITIES
-
-     Start on a fresh page so the monitoring tables
-     are not crowded beneath the newborn form.
-  ======================================================= */
-
-  doc.addPage();
-  y = 15;
-
-  drawSectionTitle("II. CHILD MONITORING ACTIVITIES");
-
-  MONITORING_SECTIONS.forEach((section, index) => {
-    const records = asArray(monitoring?.[section.key]);
-
-    drawSectionTitle(
-      `${index + 1}. ${section.title} (${records.length} ${
-        records.length === 1 ? "record" : "records"
-      })`
-    );
-
-    if (records.length === 0) {
-      ensureSpace(9);
-
-      doc.setFont("helvetica", "italic");
-      doc.setFontSize(8);
-
-      doc.text(
-        "No records for the selected reporting month.",
-        marginLeft + 2,
-        y
-      );
-
-      y += 9;
-      return;
-    }
-
-    const headers = section.columns.map(([, label]) => label);
-
-    const rows = records.map((record) =>
-      section.columns.map(([field]) => {
-        const value = record?.[field];
-
-        return field.endsWith("_date")
-          ? formatDate(value)
-          : formatValue(value);
-      })
-    );
-
-    drawTable(headers, rows, {
-      fontSize:
-        section.columns.length >= 8
-          ? 5.3
-          : section.columns.length >= 6
-            ? 5.8
-            : 6.5,
-    });
-  });
 
   /* =======================================================
      PREPARED BY

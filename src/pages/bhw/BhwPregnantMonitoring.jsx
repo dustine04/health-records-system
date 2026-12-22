@@ -54,6 +54,76 @@ import { Wifi, WifiOff, RefreshCw } from "lucide-react";
 
 const safeText = (value) => (value == null ? "" : String(value));
 
+// Decode the Midwife's labeled BEmONC assessment stored in
+// pregnant_woman_visits.overall_assessment. This is strictly read-only in BHW.
+const BEM_ONC_TEXT_LABELS = [
+  "Repeat Blood Pressure After Rest",
+  "Rest Duration Before Repeat BP (minutes)",
+  "Special Needs Assessment (H1-H4)",
+  "Assessment and Management Notes",
+  "Emergency Signs",
+  "Age at Menarche",
+  "Date of Last Delivery",
+  "Previous Stillbirths / Neonatal Deaths (specify)",
+  "Past Medical Conditions (DM, HPN, TB, asthma, heart conditions; write NONE if none)",
+  "Birth Plan",
+  "Concerns",
+  "Current Medical Condition",
+  "Physical Examination Findings",
+  "Other Laboratory Findings",
+  "Other Problems",
+  "Self-Care Advice",
+  "Nutrition Advice",
+  "Routine Follow-up Advice",
+  "Labor Danger Signs Advice",
+  "Breastfeeding Advice",
+  "Newborn Screening Advice",
+  "Birth Emergency Plan",
+  "Overall Assessment",
+  "Management / Management Advice",
+];
+
+const BEM_ONC_CHECK_LABELS = [
+  "Previous cesarean section",
+  "Blood pressure repeated after rest",
+  "Respiratory rate more than 30/minute",
+  "Special needs identified",
+  "Previous instrumental delivery",
+  "Previous third-degree tear",
+  "Heavy bleeding during/after previous delivery",
+  "Convulsions during previous pregnancy/delivery",
+  "Convulsing",
+  "Looking very ill",
+  "Unconscious",
+  "Severe pallor",
+  "Very difficult breathing / central cyanosis",
+  "Cold, moist skin / weak or fast pulse",
+  "In labor",
+  "Delivery is imminent",
+  "Severe epigastric pain",
+  "Severe headache (pre-eclampsia check)",
+  "Blurred vision (pre-eclampsia check)",
+  "Epigastric pain (pre-eclampsia check)",
+];
+
+function parseBEmONCAssessment(savedValue) {
+  const raw = String(savedValue ?? "").trim();
+  const sections = new Map();
+  if (!raw) return { sections, legacy: "" };
+
+  const chunks = raw.split(/\n\n(?=\[[^\]]+\]\n)/);
+  for (const chunk of chunks) {
+    const match = chunk.match(/^\[([^\]]+)\]\n([\s\S]*)$/);
+    if (match) sections.set(match[1], match[2].trim());
+  }
+
+  const recognized = [...BEM_ONC_TEXT_LABELS, ...BEM_ONC_CHECK_LABELS].some(
+    (label) => sections.has(label),
+  );
+
+  return { sections, legacy: recognized ? "" : raw };
+}
+
 // Offline audit outbox stores only IDs and action metadata, never clinical values.
 const auditOutboxKey = (actorId) => `bhw-monitoring-audit:${actorId}`;
 
@@ -831,7 +901,7 @@ function BhwPregnantMonitoring() {
           user.id,
           selectedWoman.pregnancy.id,
         );
-        setVisits(data.anc);
+        setVisits(await attachMaternalAssessments(data.anc));
         setHomeVisits(data.homes);
       }
       setOfflineError("");
@@ -953,8 +1023,47 @@ function BhwPregnantMonitoring() {
   };
 
   // =====================================================
-  // GET ANC VISITS
+  // GET ANC VISITS + LINKED FHSIS 2026 B1 MATERNAL ASSESSMENTS
+  // BHW access is read-only; clinical records remain Midwife-managed.
   // =====================================================
+
+  const attachMaternalAssessments = async (ancRows = []) => {
+    const rows = Array.isArray(ancRows) ? ancRows : [];
+    const ids = rows.map((visit) => visit?.id).filter(Boolean);
+    if (!ids.length || !navigator.onLine) return rows;
+
+    try {
+      const assessments = [];
+      for (let index = 0; index < ids.length; index += 200) {
+        const { data, error } = await supabase
+          .from("maternal_assessments")
+          .select("*")
+          .in("pregnant_woman_visit_id", ids.slice(index, index + 200));
+        if (error) throw error;
+        assessments.push(...(data || []));
+      }
+
+      const byVisitId = new Map(
+        assessments.map((assessment) => [
+          String(assessment.pregnant_woman_visit_id),
+          assessment,
+        ]),
+      );
+      return rows.map((visit) => ({
+        ...visit,
+        maternal_assessment:
+          byVisitId.get(String(visit.id)) || visit.maternal_assessment || null,
+      }));
+    } catch (error) {
+      console.error("BHW: unable to load linked maternal assessments:", error);
+      // Keep ANC visit history available even if B1 read permission is unavailable.
+      return rows.map((visit) => ({
+        ...visit,
+        maternal_assessment: visit.maternal_assessment || null,
+        maternal_assessment_load_error: true,
+      }));
+    }
+  };
 
   const fetchVisits = async (pregnantWomanId) => {
     setLoadingVisits(true);
@@ -963,7 +1072,7 @@ function BhwPregnantMonitoring() {
       if (navigator.onLine) {
         try {
           const data = await refreshMonitoringVisits(user.id, pregnantWomanId);
-          setVisits(data.anc);
+          setVisits(await attachMaternalAssessments(data.anc));
           setHomeVisits(data.homes);
         } catch (error) {
           setOfflineError(`Using cached visits: ${error.message}`);
@@ -988,7 +1097,7 @@ function BhwPregnantMonitoring() {
         try {
           const data = await refreshMonitoringVisits(user.id, pregnantWomanId);
           setHomeVisits(data.homes);
-          setVisits(data.anc);
+          setVisits(await attachMaternalAssessments(data.anc));
         } catch (error) {
           setOfflineError(`Using cached visits: ${error.message}`);
         }
@@ -2582,10 +2691,25 @@ function BhwPregnantMonitoring() {
                                   : "—"}
                               </td>
 
-                              <td className="px-5 py-4 max-w-xs">
-                                <p className="text-gray-600 truncate">
-                                  {visit.overall_assessment || "No assessment"}
-                                </p>
+                              <td className="px-5 py-3 min-w-[220px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedAncVisit(visit)}
+                                  className="w-full flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs font-medium text-blue-700 hover:bg-blue-50 hover:border-blue-200"
+                                  title="View complete ANC assessment"
+                                >
+                                  <span className="truncate">
+                                    View assessment
+                                    {visit.maternal_assessment
+                                      ? " + FHSIS B1"
+                                      : visit.overall_assessment
+                                        ? ""
+                                        : " (no notes)"}
+                                  </span>
+                                  <span className="shrink-0 text-gray-500">
+                                    View
+                                  </span>
+                                </button>
                               </td>
 
                               <td className="px-5 py-4">
@@ -2669,6 +2793,11 @@ function BhwPregnantMonitoring() {
                     syncing={syncing}
                   />
                 )}
+                <MaternalDeathRecords
+                  key={`maternal-death-${selectedWoman.pregnancy.id}`}
+                  pregnancy={selectedWoman.pregnancy}
+                  online={online}
+                />
               </div>
             </div>
           </div>
@@ -2838,12 +2967,12 @@ function BhwPregnantMonitoring() {
             onClose={() => setSelectedAncVisit(null)}
           >
             <div className="p-6 space-y-8">
-              {/* Visit Information */}
+              {/* ANC Visit Information */}
 
               <section>
                 <SectionTitle
                   icon={<CalendarDays size={17} />}
-                  title="Visit Information"
+                  title="ANC Visit Information"
                 />
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -2868,12 +2997,45 @@ function BhwPregnantMonitoring() {
                 </div>
               </section>
 
-              {/* Vital Signs */}
+              {/* Patient Identification Details */}
+              <section>
+                <SectionTitle
+                  icon={<UserRound size={17} />}
+                  title="Patient Identification Details"
+                />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <InfoItem
+                    label="Patient Name"
+                    value={selectedWoman ? getFullName(selectedWoman) : null}
+                  />
+                  <InfoItem
+                    label="Civil Status"
+                    value={selectedWoman?.pregnancy?.civil_status}
+                  />
+                  <InfoItem
+                    label="Husband / Partner"
+                    value={selectedWoman?.pregnancy?.husband_name}
+                  />
+                </div>
+              </section>
+
+              {/* 1. QUICK CHECK (B2) / RAM (B3 TO B7) */}
+              <section>
+                <SectionTitle
+                  icon={<Activity size={17} />}
+                  title="1. QUICK CHECK (B2) / RAM (B3 TO B7) – ASK, LOOK, LISTEN AND FEEL"
+                />
+                <ReadOnlyText
+                  label="Emergency Signs / Quick Check"
+                  value={selectedAncVisit.emergency_signs}
+                />
+              </section>
+              {/* CHECK VITAL SIGNS — READ ONLY */}
 
               <section>
                 <SectionTitle
                   icon={<Activity size={17} />}
-                  title="Vital Signs"
+                  title="CHECK VITAL SIGNS — READ ONLY"
                 />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-5">
@@ -2930,12 +3092,44 @@ function BhwPregnantMonitoring() {
                 />
               </section>
 
-              {/* Antenatal Assessment */}
+              {/* 2. FIRST VISIT: PAST OBSTETRICAL HISTORY */}
+              <section>
+                <SectionTitle title="2. ASK CHECK RECORD (C2) – FIRST VISIT: PAST OBSTETRICAL HISTORY" />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <InfoItem
+                    label="Gravida"
+                    value={selectedWoman?.pregnancy?.gravida}
+                  />
+                  <InfoItem
+                    label="Para"
+                    value={selectedWoman?.pregnancy?.para}
+                  />
+                  <InfoItem
+                    label="Term"
+                    value={selectedWoman?.pregnancy?.term}
+                  />
+                  <InfoItem
+                    label="Preterm"
+                    value={selectedWoman?.pregnancy?.preterm}
+                  />
+                  <InfoItem
+                    label="Abortion"
+                    value={selectedWoman?.pregnancy?.abortion}
+                  />
+                  <InfoItem
+                    label="Living Children"
+                    value={selectedWoman?.pregnancy?.living}
+                  />
+                </div>
+              </section>
+
+              {/* 3 and 4. ALL VISITS / THIRD TRIMESTER */}
+              {/* ALL VISITS (C2) / THIRD TRIMESTER (C2) */}
 
               <section>
                 <SectionTitle
                   icon={<HeartPulse size={17} />}
-                  title="Antenatal Assessment"
+                  title="ALL VISITS (C2) / THIRD TRIMESTER (C2)"
                 />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -3023,10 +3217,34 @@ function BhwPregnantMonitoring() {
                 />
               </section>
 
+              {/* 5. PRE-ECLAMPSIA */}
+              <section>
+                <SectionTitle title="5. CHECK FOR PRE-ECLAMPSIA (C3)" />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <ReadOnlyCheck
+                    label="Severe Headache"
+                    value={selectedAncVisit.severe_headache}
+                  />
+                  <ReadOnlyCheck
+                    label="Blurred Vision"
+                    value={selectedAncVisit.blurred_vision}
+                  />
+                  <ReadOnlyCheck
+                    label="Epigastric / Severe Abdominal Pain"
+                    value={selectedAncVisit.severe_abdominal_pain}
+                  />
+                  <ReadOnlyCheck label="Edema" value={selectedAncVisit.edema} />
+                </div>
+                <ReadOnlyText
+                  label="Pre-eclampsia Assessment"
+                  value={selectedAncVisit.preeclampsia_check}
+                />
+              </section>
+
               {/* Anemia */}
 
               <section>
-                <SectionTitle title="Anemia Assessment" />
+                <SectionTitle title="CHECK FOR ANEMIA (C4)" />
 
                 <InfoItem
                   label="Hemoglobin"
@@ -3058,7 +3276,7 @@ function BhwPregnantMonitoring() {
               {/* Problems */}
 
               <section>
-                <SectionTitle title="Observed / Reported Problems" />
+                <SectionTitle title="DOES THE PATIENT HAVE ONE OF THE FOLLOWING OBSERVED SIGNS OR VOLUNTEERED PROBLEMS?" />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <ReadOnlyCheck
@@ -3111,7 +3329,7 @@ function BhwPregnantMonitoring() {
               {/* Physical / Laboratory */}
 
               <section>
-                <SectionTitle title="Physical Examination & Laboratory" />
+                <SectionTitle title="PHYSICAL EXAMINATION FINDING" />
 
                 <ReadOnlyText
                   label="Physical Examination Findings"
@@ -3129,10 +3347,254 @@ function BhwPregnantMonitoring() {
                 />
               </section>
 
+              {/* FHSIS 2026 B1 - structured maternal assessment linked to this ANC visit */}
+              <section>
+                <SectionTitle
+                  icon={<HeartPulse size={17} />}
+                  title="Maternal Assessment & Services (FHSIS 2026 B1)"
+                />
+                {selectedAncVisit.maternal_assessment ? (
+                  <div className="space-y-5">
+                    <div>
+                      <h4 className="text-sm font-semibold text-gray-700 mb-3">
+                        Nutritional Assessment
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <InfoItem
+                          label="Height"
+                          value={
+                            selectedAncVisit.maternal_assessment.height_cm !=
+                            null
+                              ? `${selectedAncVisit.maternal_assessment.height_cm} cm`
+                              : null
+                          }
+                        />
+                        <InfoItem
+                          label="Weight"
+                          value={
+                            selectedAncVisit.maternal_assessment.weight_kg !=
+                            null
+                              ? `${selectedAncVisit.maternal_assessment.weight_kg} kg`
+                              : selectedAncVisit.weight_kg
+                                ? `${selectedAncVisit.weight_kg} kg`
+                                : null
+                          }
+                        />
+                        <InfoItem
+                          label="BMI"
+                          value={selectedAncVisit.maternal_assessment.bmi}
+                        />
+                        <InfoItem
+                          label="BMI Classification"
+                          value={
+                            selectedAncVisit.maternal_assessment.bmi_category
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-semibold text-gray-700 mb-3">
+                        Maternal Services & Supplementation
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        <InfoItem
+                          label="Td Dose Number"
+                          value={
+                            selectedAncVisit.maternal_assessment.td_dose_number
+                          }
+                        />
+                        <InfoItem
+                          label="Td Dose Date"
+                          value={
+                            selectedAncVisit.maternal_assessment.td_dose_date
+                          }
+                        />
+                        <InfoItem
+                          label="Iron / Folic Acid Tablets"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .iron_folic_acid_tablets
+                          }
+                        />
+                        <ReadOnlyCheck
+                          label="Iron / Folic Acid Given"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .iron_folic_acid_given
+                          }
+                        />
+                        <ReadOnlyCheck
+                          label="Calcium Given"
+                          value={
+                            selectedAncVisit.maternal_assessment.calcium_given
+                          }
+                        />
+                        <InfoItem
+                          label="Calcium Tablets"
+                          value={
+                            selectedAncVisit.maternal_assessment.calcium_tablets
+                          }
+                        />
+                        <ReadOnlyCheck
+                          label="Iodine Supplement Given"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .iodine_supplement_given
+                          }
+                        />
+                        <ReadOnlyCheck
+                          label="Deworming Given"
+                          value={
+                            selectedAncVisit.maternal_assessment.deworming_given
+                          }
+                        />
+                        <InfoItem
+                          label="Deworming Date"
+                          value={
+                            selectedAncVisit.maternal_assessment.deworming_date
+                          }
+                        />
+                        <InfoItem
+                          label="Deworming Medicine"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .deworming_medicine
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-semibold text-gray-700 mb-3">
+                        Maternal Infection Screening
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <InfoItem
+                          label="Syphilis Screening"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .syphilis_screening_status
+                          }
+                        />
+                        <InfoItem
+                          label="Syphilis Screening Date"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .syphilis_screening_date
+                          }
+                        />
+                        <InfoItem
+                          label="Hepatitis B Screening"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .hepatitis_b_screening_status
+                          }
+                        />
+                        <InfoItem
+                          label="Hepatitis B Screening Date"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .hepatitis_b_screening_date
+                          }
+                        />
+                        <InfoItem
+                          label="HIV Screening"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .hiv_screening_status
+                          }
+                        />
+                        <InfoItem
+                          label="HIV Screening Date"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .hiv_screening_date
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-semibold text-gray-700 mb-3">
+                        CBC, Hemoglobin & Gestational Diabetes
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        <ReadOnlyCheck
+                          label="CBC Done"
+                          value={selectedAncVisit.maternal_assessment.cbc_done}
+                        />
+                        <InfoItem
+                          label="CBC Date"
+                          value={selectedAncVisit.maternal_assessment.cbc_date}
+                        />
+                        <InfoItem
+                          label="Hemoglobin"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .hemoglobin_g_dl != null
+                              ? `${selectedAncVisit.maternal_assessment.hemoglobin_g_dl} g/dL`
+                              : selectedAncVisit.hemoglobin
+                                ? `${selectedAncVisit.hemoglobin} g/dL`
+                                : null
+                          }
+                        />
+                        <InfoItem
+                          label="Anemia Classification"
+                          value={
+                            selectedAncVisit.maternal_assessment.anemia_status
+                          }
+                        />
+                        <ReadOnlyCheck
+                          label="Gestational Diabetes Screening Done"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .gestational_diabetes_screened
+                          }
+                        />
+                        <InfoItem
+                          label="GDM Screening Date"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .gestational_diabetes_screening_date
+                          }
+                        />
+                        <InfoItem
+                          label="GDM Screening Result"
+                          value={
+                            selectedAncVisit.maternal_assessment
+                              .gestational_diabetes_result
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                    {selectedAncVisit.maternal_assessment_load_error
+                      ? "The linked FHSIS B1 assessment could not be loaded. Check that the BHW role has SELECT permission on maternal_assessments."
+                      : "No separate FHSIS B1 maternal assessment is linked to this ANC visit. Older ANC records may not have this assessment."}
+                  </div>
+                )}
+              </section>
+
+              {/* 10. OTHER PROBLEMS */}
+              <section>
+                <SectionTitle title="10. ASSESS FOR OTHER PROBLEMS (H1-H4)" />
+                <ReadOnlyText
+                  label="Current Medical Condition"
+                  value={selectedAncVisit.current_medical_condition}
+                />
+                <ReadOnlyText
+                  label="Other Problems"
+                  value={selectedAncVisit.other_problems}
+                />
+              </section>
+
               {/* Counseling */}
 
               <section>
-                <SectionTitle title="Counseling & Preventive Measures" />
+                <SectionTitle title="INFORM AND COUNSEL ON HIV (G2-G3) / PREVENTIVE MEASURE (C12)" />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <ReadOnlyCheck
@@ -3172,7 +3634,7 @@ function BhwPregnantMonitoring() {
               {/* Advice */}
 
               <section>
-                <SectionTitle title="Advice / Counseling" />
+                <SectionTitle title="ADVICE / COUNSELLING" />
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   <ReadOnlyCheck
@@ -3207,12 +3669,25 @@ function BhwPregnantMonitoring() {
                 </div>
               </section>
 
+              {/* 14. BIRTH AND EMERGENCY PLAN */}
+              <section>
+                <SectionTitle title="14. DEVELOP AND ATTACH BIRTH AND EMERGENCY PLAN (C14) (M3)" />
+                <ReadOnlyText
+                  label="Birth Plan"
+                  value={selectedAncVisit.birth_plan}
+                />
+                <ReadOnlyText
+                  label="Birth & Emergency Plan"
+                  value={selectedAncVisit.birth_emergency_plan}
+                />
+              </section>
+
               {/* Assessment */}
 
               <section>
                 <SectionTitle
                   icon={<Stethoscope size={17} />}
-                  title="Clinical Assessment & Management"
+                  title="OVERALL ASSESSMENT AND MANAGEMENT (Treatment/Advice)"
                 />
 
                 <ReadOnlyText
@@ -3246,6 +3721,109 @@ function BhwPregnantMonitoring() {
                   />
                 </div>
               </section>
+
+              {/* BEmONC form completed by the Midwife; BHW can view only. */}
+              {(() => {
+                const assessment = parseBEmONCAssessment(
+                  selectedAncVisit.overall_assessment,
+                );
+                const textEntries = BEM_ONC_TEXT_LABELS.map((label) => ({
+                  label,
+                  value: assessment.sections.get(label),
+                })).filter((item) => item.value);
+                const checkedItems = BEM_ONC_CHECK_LABELS.filter(
+                  (label) =>
+                    assessment.sections.get(label)?.toLowerCase() === "yes",
+                );
+                return (
+                  <section className="rounded-xl border border-blue-200 overflow-hidden">
+                    <div className="px-5 py-4 bg-blue-50 border-b border-blue-100">
+                      <SectionTitle
+                        icon={<ClipboardList size={17} />}
+                        title="Additional Midwife Assessment Details (Read Only)"
+                      />
+                      <p className="text-xs text-blue-800">
+                        Read-only copy of the assessment recorded by the
+                        Midwife.
+                      </p>
+                    </div>
+                    <div className="p-5 space-y-5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <InfoItem
+                          label="Civil Status"
+                          value={selectedWoman?.pregnancy?.civil_status}
+                        />
+                        <InfoItem
+                          label="Husband / Partner"
+                          value={selectedWoman?.pregnancy?.husband_name}
+                        />
+                        <InfoItem
+                          label="Assessment Provider User ID"
+                          value={selectedAncVisit.assessed_by}
+                        />
+                      </div>
+                      {assessment.legacy ? (
+                        <ReadOnlyText
+                          label="Overall Assessment (legacy record)"
+                          value={assessment.legacy}
+                        />
+                      ) : textEntries.length || checkedItems.length ? (
+                        <>
+                          {textEntries.length > 0 && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {textEntries.map(({ label, value }) => (
+                                <ReadOnlyText
+                                  key={label}
+                                  label={label}
+                                  value={value}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          <div>
+                            <h4 className="text-sm font-semibold text-gray-700 mb-3">
+                              Marked BEmONC Findings / Checklist
+                            </h4>
+                            {checkedItems.length ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {checkedItems.map((label) => (
+                                  <div
+                                    key={label}
+                                    className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                                  >
+                                    <CheckCircle2
+                                      size={16}
+                                      className="mt-0.5 shrink-0"
+                                    />
+                                    <span>{label}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-sm text-gray-500">
+                                No positive checklist items were recorded in
+                                this assessment.
+                              </p>
+                            )}
+                            <p className="mt-2 text-xs text-gray-500">
+                              Only affirmative selections are stored in this
+                              assessment text. An unlisted item means not
+                              recorded here, not necessarily a confirmed
+                              negative finding.
+                            </p>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-sm text-gray-500">
+                          No BEmONC assessment details are available for this
+                          ANC visit. Older visits may not contain the updated
+                          form.
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* Notice */}
 
@@ -4203,6 +4781,168 @@ function postpartumEligible(p) {
       String(p?.status || "").toLowerCase(),
     ) &&
     Boolean(p?.date_of_delivery)
+  );
+}
+
+// =====================================================
+// MATERNAL DEATH RECORDS
+// BHW access is view-only. Actual maternal death recording
+// and verification are managed by the Midwife.
+// =====================================================
+function MaternalDeathRecords({ pregnancy, online }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = async () => {
+    if (!online || !pregnancy?.id) {
+      setRows([]);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      const { data, error: queryError } = await supabase
+        .from("mortality_records")
+        .select(
+          "id,deceased_name,date_of_death,age_at_death_years,maternal_death_classification,cause_of_death,place_of_death,source_of_information,remarks,verification_status,recorded_at,verified_at",
+        )
+        .eq("pregnant_woman_id", pregnancy.id)
+        .eq("death_category", "maternal")
+        .order("date_of_death", { ascending: false });
+      if (queryError) throw queryError;
+      setRows(data || []);
+    } catch (loadError) {
+      console.error("BHW maternal death records:", loadError);
+      setError(loadError?.message || "Unable to load maternal death records.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [online, pregnancy?.id]);
+
+  const displayDate = (value) => {
+    if (!value) return "—";
+    const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+    return Number.isNaN(date.getTime())
+      ? String(value)
+      : date.toLocaleDateString();
+  };
+
+  const titleCase = (value) =>
+    String(value || "unspecified")
+      .replaceAll("_", " ")
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+  return (
+    <section className="rounded-xl border border-rose-200 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-rose-50 p-5">
+        <div>
+          <h3 className="font-semibold text-gray-800">Maternal Death Record</h3>
+          <p className="text-sm text-gray-600">
+            Read-only record linked to this pregnancy. Recording and
+            verification are handled by the Midwife.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          disabled={!online || loading}
+          className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-sm text-rose-700 disabled:opacity-50"
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </button>
+      </div>
+
+      <div className="space-y-3 p-5">
+        {!online && (
+          <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            Connect to the internet to view the latest maternal death record.
+          </p>
+        )}
+        {error && (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 p-3 text-sm text-red-700"
+          >
+            {error}
+          </p>
+        )}
+        {online && !loading && !error && rows.length === 0 && (
+          <p className="text-sm text-gray-500">
+            No maternal death record is linked to this pregnancy.
+          </p>
+        )}
+        {rows.map((record) => (
+          <article
+            key={record.id}
+            className="rounded-lg border border-gray-200 p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="font-semibold text-gray-800">
+                  {record.deceased_name || "Maternal death record"}
+                </h4>
+                <p className="text-sm text-gray-600">
+                  Date of death: {displayDate(record.date_of_death)}
+                  {record.age_at_death_years != null
+                    ? ` · Age: ${record.age_at_death_years} years`
+                    : ""}
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-medium ${
+                  record.verification_status === "verified"
+                    ? "bg-green-100 text-green-800"
+                    : record.verification_status === "rejected"
+                      ? "bg-red-100 text-red-800"
+                      : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {titleCase(record.verification_status || "pending")}
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <p className="text-gray-500">Classification</p>
+                <p className="font-medium text-gray-800">
+                  {titleCase(record.maternal_death_classification)}
+                </p>
+              </div>
+              <div>
+                <p className="text-gray-500">Place of death</p>
+                <p className="font-medium text-gray-800">
+                  {record.place_of_death || "—"}
+                </p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-gray-500">Cause of death</p>
+                <p className="font-medium text-gray-800">
+                  {record.cause_of_death || "—"}
+                </p>
+              </div>
+              {record.source_of_information && (
+                <div className="sm:col-span-2">
+                  <p className="text-gray-500">Source of information</p>
+                  <p className="text-gray-800">
+                    {record.source_of_information}
+                  </p>
+                </div>
+              )}
+              {record.remarks && (
+                <div className="sm:col-span-2">
+                  <p className="text-gray-500">Remarks</p>
+                  <p className="text-gray-800">{record.remarks}</p>
+                </div>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }
 

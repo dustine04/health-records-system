@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -18,6 +18,7 @@ import {
   X,
   ChevronRight,
   ChevronLeft,
+  ChevronDown,
   ShieldCheck,
   ScrollText,
   Download,
@@ -191,186 +192,227 @@ const MENUS = {
       name: "IT Dashboard",
       path: "/dashboard/it-admin",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "User Management",
       path: "/dashboard/it-admin/users",
       icon: Users,
+      group: "Administration",
     },
     {
       name: "Data Exports",
       path: "/dashboard/it-admin/exports",
       icon: Download,
+      group: "Data Management",
     },
     {
       name: "Archived Records",
       path: "/dashboard/it-admin/archived-records",
       icon: Archive,
+      group: "Data Management",
     },
     {
       name: "Audit Logs",
       path: "/dashboard/it-admin/audit-logs",
       icon: ScrollText,
+      group: "Security & Audit",
     },
   ],
-
   cho_admin: [
     {
       name: "Dashboard",
       path: "/dashboard/admin",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "Users",
       path: "/dashboard/admin/users",
       icon: Users,
+      group: "Administration",
     },
     {
       name: "Districts",
       path: "/dashboard/admin/districts",
       icon: Building2,
+      group: "Administration",
     },
     {
       name: "Barangays",
       path: "/dashboard/admin/barangays",
       icon: Map,
+      group: "Administration",
     },
     {
       name: "Reports",
       path: "/dashboard/admin/fhsis-reports",
       icon: BarChart3,
+      group: "Reports",
     },
   ],
-
   nurse: [
     {
       name: "Dashboard",
       path: "/dashboard/nurse",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "Pregnancy Monitoring",
       path: "/dashboard/nurse/pregnancy-monitoring",
       icon: HeartPulse,
+      group: "Clinical Services",
     },
     {
       name: "Child Monitoring",
       path: "/dashboard/nurse/child-monitoring",
       icon: Activity,
+      group: "Clinical Services",
     },
     {
       name: "Oral Health Services",
       path: "/dashboard/nurse/oral-health",
       icon: Stethoscope,
+      group: "Clinical Services",
     },
     {
       name: "Reports",
       path: "/dashboard/nurse/fhsis-reports",
       icon: BarChart3,
+      group: "Reports",
     },
     {
       name: "District Coverage",
       path: "/dashboard/nurse/district-coverage",
       icon: MapPin,
+      group: "Monitoring & Coverage",
     },
   ],
-
   midwife: [
     {
       name: "Dashboard",
       path: "/dashboard/midwife",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "BNS / BHW",
       path: "/dashboard/midwife/workers",
       icon: Users,
+      group: "Workforce Management",
     },
     {
       name: "Pregnancy Monitoring",
       path: "/dashboard/midwife/pregnancy-monitoring",
       icon: HeartPulse,
+      group: "Clinical Services",
     },
     {
       name: "Child Monitoring",
       path: "/dashboard/midwife/child-monitoring",
       icon: Activity,
+      group: "Clinical Services",
     },
     {
       name: "Oral Health Services",
       path: "/dashboard/midwife/oral-health",
       icon: Stethoscope,
+      group: "Clinical Services",
+    },
+    {
+      name: "Family Planning",
+      path: "/dashboard/midwife/family-planning",
+      icon: ClipboardList,
+      group: "Clinical Services",
     },
     {
       name: "BHW Monthly Reports",
       path: "/dashboard/midwife/monthly-reports",
       icon: FileCheck2,
+      group: "Reports & Submissions",
     },
     {
       name: "BNS Child Reports",
       path: "/dashboard/midwife/bns-reports",
       icon: Baby,
+      group: "Reports & Submissions",
     },
     {
       name: "Submit to Nurse",
       path: "/dashboard/midwife/fhsis-report",
       icon: ClipboardList,
+      group: "Reports & Submissions",
     },
   ],
-
   bns: [
     {
       name: "Dashboard",
       path: "/dashboard/bns",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "Households",
       path: "/dashboard/bns/households",
       icon: UserRound,
+      group: "Household & Registration",
     },
     {
       name: "Child Registration",
       path: "/dashboard/bns/child-registration",
       icon: Baby,
+      group: "Household & Registration",
     },
     {
       name: "Child Monitoring",
       path: "/dashboard/bns/child-monitoring",
       icon: Activity,
+      group: "Child Services",
     },
     {
       name: "Monthly Child Report",
       path: "/dashboard/bns/monthly-report",
       icon: FileText,
+      group: "Reports",
     },
   ],
-
   bhw: [
     {
       name: "Dashboard",
       path: "/dashboard/bhw",
       icon: LayoutDashboard,
+      group: null,
     },
     {
       name: "Household",
       path: "/dashboard/bhw/households",
       icon: UserRound,
+      group: "Household Management",
+    },
+    {
+      name: "Community Health Activities",
+      path: "/dashboard/bhw/community-health-activities",
+      icon: ClipboardList,
+      group: "Community Health",
     },
     {
       name: "Pregnant Women",
       path: "/dashboard/bhw/pregnant-women",
       icon: Baby,
+      group: "Maternal Care",
     },
     {
       name: "Pregnant Monitoring",
       path: "/dashboard/bhw/pregnant-monitoring",
       icon: HeartPulse,
+      group: "Maternal Care",
     },
     {
       name: "Monthly Report",
       path: "/dashboard/bhw/monthly-report",
       icon: FileCheck2,
+      group: "Reports",
     },
   ],
 };
@@ -385,6 +427,13 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) {
 
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [pendingReportCounts, setPendingReportCounts] = useState({
+    choFhsis: 0,
+    nurseFhsis: 0,
+    bhwMonthly: 0,
+    bnsMonthly: 0,
+  });
+  const [openMenuGroups, setOpenMenuGroups] = useState({});
 
   let user = null;
 
@@ -395,14 +444,155 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) {
     user = null;
   }
 
+  const role = user?.role;
+
+  useEffect(() => {
+    if (!user?.id || !role) return undefined;
+
+    let active = true;
+    let timer;
+
+    const countRows = async (query) => {
+      const { count, error } = await query;
+      if (error) throw error;
+      return Number(count || 0);
+    };
+
+    const loadPendingReportCounts = async () => {
+      try {
+        const next = {
+          choFhsis: 0,
+          nurseFhsis: 0,
+          bhwMonthly: 0,
+          bnsMonthly: 0,
+        };
+
+        if (role === "cho_admin") {
+          next.choFhsis = await countRows(
+            supabase
+              .from("midwife_nurse_fhsis_reports")
+              .select("id", { count: "exact", head: true })
+              .eq("status", "forwarded_to_cho"),
+          );
+        }
+
+        if (role === "nurse" && user.district_id != null) {
+          next.nurseFhsis = await countRows(
+            supabase
+              .from("midwife_nurse_fhsis_reports")
+              .select("id", { count: "exact", head: true })
+              .eq("nurse_id", user.id)
+              .eq("district_id", user.district_id)
+              .eq("status", "submitted"),
+          );
+        }
+
+        if (role === "midwife" && user.district_id != null) {
+          // Match the Midwife report pages: only workers in the Midwife's district.
+          const { data: barangays, error: barangayError } = await supabase
+            .from("barangays")
+            .select("id")
+            .eq("district_id", user.district_id);
+          if (barangayError) throw barangayError;
+
+          const barangayIds = [
+            ...new Set((barangays || []).map((row) => row.id)),
+          ];
+          if (barangayIds.length) {
+            const [bhwResult, bnsResult] = await Promise.all([
+              supabase
+                .from("users")
+                .select("id")
+                .eq("role", "bhw")
+                .in("barangay_id", barangayIds),
+              supabase
+                .from("users")
+                .select("id")
+                .eq("role", "bns")
+                .in("barangay_id", barangayIds),
+            ]);
+            if (bhwResult.error) throw bhwResult.error;
+            if (bnsResult.error) throw bnsResult.error;
+
+            const bhwIds = (bhwResult.data || []).map((row) => row.id);
+            const bnsIds = (bnsResult.data || []).map((row) => row.id);
+
+            const pendingQueries = [];
+            if (bhwIds.length) {
+              pendingQueries.push(
+                countRows(
+                  supabase
+                    .from("bhw_monthly_reports")
+                    .select("id", { count: "exact", head: true })
+                    .in("bhw_id", bhwIds)
+                    .eq("status", "submitted"),
+                ).then((count) => {
+                  next.bhwMonthly = count;
+                }),
+              );
+            }
+            if (bnsIds.length) {
+              pendingQueries.push(
+                countRows(
+                  supabase
+                    .from("bns_child_monthly_reports")
+                    .select("id", { count: "exact", head: true })
+                    .in("bns_id", bnsIds)
+                    .eq("status", "submitted"),
+                ).then((count) => {
+                  next.bnsMonthly = count;
+                }),
+              );
+            }
+            await Promise.all(pendingQueries);
+          }
+        }
+
+        if (active) setPendingReportCounts(next);
+      } catch (error) {
+        console.warn("Unable to refresh sidebar report indicators:", error);
+        // Do not display stale counts if the current role cannot read the report queues.
+        if (active) {
+          setPendingReportCounts({
+            choFhsis: 0,
+            nurseFhsis: 0,
+            bhwMonthly: 0,
+            bnsMonthly: 0,
+          });
+        }
+      }
+    };
+
+    loadPendingReportCounts();
+    timer = window.setInterval(loadPendingReportCounts, 30000);
+    const refreshOnFocus = () => loadPendingReportCounts();
+    window.addEventListener("focus", refreshOnFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshOnFocus);
+    };
+  }, [role, user?.id, user?.district_id]);
+
   if (!user || !user.role) {
     return null;
   }
 
-  const role = user.role;
   const theme = ROLE_THEMES[role] || ROLE_THEMES.bhw;
   const roleName = ROLE_NAMES[role] || "Healthcare Worker";
   const menuItems = MENUS[role] || [];
+  const pendingCountForPath = (path) => {
+    if (role === "cho_admin" && path === "/dashboard/admin/fhsis-reports")
+      return pendingReportCounts.choFhsis;
+    if (role === "nurse" && path === "/dashboard/nurse/fhsis-reports")
+      return pendingReportCounts.nurseFhsis;
+    if (role === "midwife" && path === "/dashboard/midwife/monthly-reports")
+      return pendingReportCounts.bhwMonthly;
+    if (role === "midwife" && path === "/dashboard/midwife/bns-reports")
+      return pendingReportCounts.bnsMonthly;
+    return 0;
+  };
 
   const firstName = user.first_name || "";
   const lastName = user.last_name || "";
@@ -483,6 +673,32 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) {
         location.pathname.startsWith(`${item.path}/`),
     )
     .sort((a, b) => b.path.length - a.path.length)[0]?.path;
+
+  const menuGroups = menuItems.reduce((groups, item) => {
+    const key = item.group || "__standalone__";
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(item);
+    return groups;
+  }, {});
+
+  const activeGroupName =
+    menuItems.find((item) => item.path === activeMenuPath)?.group || null;
+
+  useEffect(() => {
+    if (activeGroupName) {
+      setOpenMenuGroups((previous) => ({
+        ...previous,
+        [activeGroupName]: true,
+      }));
+    }
+  }, [activeGroupName]);
+
+  const toggleMenuGroup = (groupName) => {
+    setOpenMenuGroups((previous) => ({
+      ...previous,
+      [groupName]: !previous[groupName],
+    }));
+  };
 
   const isProfileActive = location.pathname === PROFILE_ROUTES[role];
 
@@ -698,93 +914,118 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) {
             )}
           </div>
 
-          <div className="space-y-1.5">
-            {menuItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeMenuPath === item.path;
+          <div className="space-y-2">
+            {Object.entries(menuGroups).map(([groupName, groupItems]) => {
+              const standalone = groupName === "__standalone__";
+              const isOpen = standalone || Boolean(openMenuGroups[groupName]);
+
+              const renderMenuItem = (item) => {
+                const Icon = item.icon;
+                const isActive = activeMenuPath === item.path;
+                const pendingCount = pendingCountForPath(item.path);
+
+                return (
+                  <div key={item.path} className="group relative">
+                    <button
+                      type="button"
+                      onClick={() => navigateTo(item.path)}
+                      data-tutorial-path={item.path}
+                      aria-current={isActive ? "page" : undefined}
+                      title={collapsed ? item.name : undefined}
+                      className={`
+                        relative flex w-full items-center gap-3
+                        overflow-hidden rounded-xl px-3 py-3
+                        text-[13px] font-medium outline-none transition-all duration-200
+                        focus-visible:ring-2 ${theme.ring}
+                        ${collapsed ? "lg:justify-center lg:px-0" : ""}
+                        ${isActive ? theme.active : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"}
+                      `}
+                    >
+                      {isActive && (
+                        <span
+                          className={`absolute bottom-2 left-0 top-2 w-[3px] rounded-r-full ${theme.accent} ${collapsed ? "lg:hidden" : ""}`}
+                        />
+                      )}
+                      <span
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all duration-200 ${isActive ? `${theme.light} ${theme.accentText}` : "text-slate-400 group-hover:bg-white group-hover:text-slate-700"} ${collapsed ? "lg:h-10 lg:w-10" : ""}`}
+                      >
+                        <Icon size={19} strokeWidth={isActive ? 2.3 : 1.9} />
+                      </span>
+                      <span
+                        className={`min-w-0 flex-1 truncate text-left ${collapsed ? "lg:hidden" : ""}`}
+                      >
+                        {item.name}
+                      </span>
+                      {pendingCount > 0 && !collapsed && (
+                        <span
+                          className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm"
+                          aria-label={`${pendingCount} reports need review`}
+                        >
+                          {pendingCount > 99 ? "99+" : pendingCount}
+                        </span>
+                      )}
+                      {pendingCount > 0 && collapsed && (
+                        <span
+                          className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-red-600"
+                          aria-label={`${pendingCount} reports need review`}
+                        />
+                      )}
+                      {isActive && !collapsed && (
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${theme.dot}`}
+                        />
+                      )}
+                    </button>
+                    {collapsed && (
+                      <div className="pointer-events-none absolute left-full top-1/2 z-[70] ml-3 -translate-y-1/2 translate-x-1 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white opacity-0 shadow-xl transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 hidden lg:block">
+                        {item.name}
+                        {pendingCount > 0
+                          ? ` · ${pendingCount} need review`
+                          : ""}
+                        <span className="absolute right-full top-1/2 -translate-y-1/2 border-[5px] border-transparent border-r-slate-900" />
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              if (standalone) {
+                return (
+                  <div key={groupName}>{groupItems.map(renderMenuItem)}</div>
+                );
+              }
 
               return (
-                <div key={item.path} className="group relative">
+                <section key={groupName} className="space-y-1">
                   <button
                     type="button"
-                    onClick={() => navigateTo(item.path)}
-                    data-tutorial-path={item.path}
-                    aria-current={isActive ? "page" : undefined}
-                    title={collapsed ? item.name : undefined}
+                    onClick={() => toggleMenuGroup(groupName)}
+                    aria-expanded={isOpen}
                     className={`
-                      relative flex w-full items-center gap-3
-                      overflow-hidden rounded-xl
-                      px-3 py-3 text-[13px] font-medium
-                      outline-none transition-all duration-200
-                      focus-visible:ring-2 ${theme.ring}
+                      flex w-full items-center justify-between rounded-lg px-3 py-2
+                      text-[10px] font-bold uppercase tracking-[0.16em]
+                      text-slate-400 transition hover:bg-slate-50 hover:text-slate-600
                       ${collapsed ? "lg:justify-center lg:px-0" : ""}
-                      ${
-                        isActive
-                          ? theme.active
-                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }
                     `}
+                    title={collapsed ? groupName : undefined}
                   >
-                    {isActive && (
-                      <span
-                        className={`
-                          absolute bottom-2 left-0 top-2 w-[3px]
-                          rounded-r-full ${theme.accent}
-                          ${collapsed ? "lg:hidden" : ""}
-                        `}
-                      />
-                    )}
-
-                    <span
-                      className={`
-                        flex h-9 w-9 shrink-0 items-center justify-center
-                        rounded-xl transition-all duration-200
-                        ${
-                          isActive
-                            ? `${theme.light} ${theme.accentText}`
-                            : "text-slate-400 group-hover:bg-white group-hover:text-slate-700"
-                        }
-                        ${collapsed ? "lg:h-10 lg:w-10" : ""}
-                      `}
-                    >
-                      <Icon size={19} strokeWidth={isActive ? 2.3 : 1.9} />
+                    <span className={collapsed ? "lg:hidden" : ""}>
+                      {groupName}
                     </span>
-
-                    <span
-                      className={`
-                        min-w-0 flex-1 truncate text-left
-                        ${collapsed ? "lg:hidden" : ""}
-                      `}
-                    >
-                      {item.name}
-                    </span>
-
-                    {isActive && !collapsed && (
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${theme.dot}`}
-                      />
+                    <ChevronDown
+                      size={14}
+                      className={`shrink-0 transition-transform duration-200 ${isOpen ? "rotate-0" : "-rotate-90"} ${collapsed ? "lg:hidden" : ""}`}
+                    />
+                    {collapsed && (
+                      <span className="hidden h-px w-8 bg-slate-200 lg:block" />
                     )}
                   </button>
-
-                  {/* COLLAPSED TOOLTIP */}
-                  {collapsed && (
-                    <div
-                      className="
-                        pointer-events-none absolute left-full top-1/2 z-[70]
-                        ml-3 -translate-y-1/2 translate-x-1
-                        whitespace-nowrap rounded-lg bg-slate-900
-                        px-3 py-2 text-xs font-medium text-white
-                        opacity-0 shadow-xl transition-all duration-150
-                        group-hover:translate-x-0 group-hover:opacity-100
-                        hidden lg:block
-                      "
-                    >
-                      {item.name}
-
-                      <span className="absolute right-full top-1/2 -translate-y-1/2 border-[5px] border-transparent border-r-slate-900" />
+                  {isOpen && (
+                    <div className="space-y-1 pl-1">
+                      {groupItems.map(renderMenuItem)}
                     </div>
                   )}
-                </div>
+                </section>
               );
             })}
           </div>

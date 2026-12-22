@@ -148,25 +148,40 @@ const BHW_OBJECT_FIELDS = [
 ];
 
 const FAMILY_PLANNING_GROUPS = [
-  { key: "current_users", label: "Current users" },
-  { key: "new_acceptors", label: "New acceptors" },
-  { key: "dropouts", label: "Dropouts" },
+  {
+    key: "current_users_beginning",
+    label: "Current users — beginning of quarter",
+  },
+  { key: "new_acceptors", label: "New acceptors — present quarter" },
+  { key: "other_acceptors", label: "Other acceptors — present quarter" },
+  { key: "dropouts", label: "Dropouts — present quarter" },
+  { key: "current_users_end", label: "Current users — end of quarter" },
+  {
+    key: "new_acceptors_last_month",
+    label: "New acceptors — last month of quarter",
+  },
 ];
 
 // These are contraceptive methods, not age groups.
 const FAMILY_PLANNING_METHODS = [
   { key: "btl", label: "BTL" },
-  { key: "coc", label: "COC" },
-  { key: "iud", label: "IUD" },
-  { key: "lam", label: "LAM" },
   { key: "nsv", label: "NSV" },
-  { key: "pop", label: "POP" },
-  { key: "dmpa", label: "DMPA" },
   { key: "condom", label: "Condom" },
+  { key: "pop", label: "Pills – POP" },
+  { key: "coc", label: "Pills – COC" },
+  { key: "dmpa", label: "Injectables (DMPA/POD)" },
   { key: "implant", label: "Implant" },
+  { key: "iud_i", label: "IUD-I" },
+  { key: "iud_pp", label: "IUD-PP" },
+  { key: "lam", label: "NFP-LAM" },
+  { key: "bbt", label: "NFP-BBT" },
+  { key: "cmm", label: "NFP-CMM" },
+  { key: "stm", label: "NFP-STM" },
+  { key: "sdm", label: "NFP-SDM" },
 ];
 
 const FAMILY_PLANNING_AGE_GROUPS = [
+  { key: "age_10_14", label: "Age 10–14" },
   { key: "age_15_19", label: "Age 15–19" },
   { key: "age_20_49", label: "Age 20–49" },
 ];
@@ -202,6 +217,56 @@ const asObject = (value) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
+
+// Supabase applies a maximum row count to each response. Fetch every page
+// explicitly so district reports do not silently omit records above that cap.
+const fetchAllPages = async (queryFactory, pageSize = 1000) => {
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await queryFactory().range(
+      offset,
+      offset + pageSize - 1,
+    );
+    if (error) throw error;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return rows;
+};
+
+// Keep large .in() filters within manageable request sizes and page each batch.
+const fetchAllByIds = async ({
+  table,
+  columns,
+  foreignKey,
+  ids,
+  filters = [],
+}) => {
+  const uniqueIds = [
+    ...new Map((ids || []).map((id) => [String(id), id])).values(),
+  ];
+  const rows = [];
+  const batchSize = 200;
+  for (let offset = 0; offset < uniqueIds.length; offset += batchSize) {
+    const batch = uniqueIds.slice(offset, offset + batchSize);
+    const batchRows = await fetchAllPages(() => {
+      let query = supabase
+        .from(table)
+        .select(columns)
+        .in(foreignKey, batch)
+        .order("id", { ascending: true });
+      for (const filter of filters) {
+        if (filter.op === "gte") query = query.gte(filter.column, filter.value);
+        if (filter.op === "lte") query = query.lte(filter.column, filter.value);
+        if (filter.op === "eq") query = query.eq(filter.column, filter.value);
+      }
+      return query;
+    });
+    rows.push(...batchRows);
+  }
+  return rows;
+};
 
 const emptyBnsTotals = () => ({
   ...Object.fromEntries(
@@ -382,6 +447,288 @@ const addBhwReport = (totals, reportData) => {
   });
 };
 
+const DIRECT_FP_METHOD_KEYS = [
+  "btl",
+  "nsv",
+  "condom",
+  "pop",
+  "coc",
+  "dmpa",
+  "implant",
+  "iud",
+  "iud_i",
+  "iud_pp",
+  "lam",
+  "bbt",
+  "cmm",
+  "stm",
+  "sdm",
+];
+
+const FP_AGE_KEYS = ["age_10_14", "age_15_19", "age_20_49"];
+const FP_REPORT_GROUPS = [
+  "current_users_beginning",
+  "new_acceptors",
+  "other_acceptors",
+  "dropouts",
+  "current_users_end",
+  "new_acceptors_last_month",
+];
+
+const emptyDirectFamilyPlanningTotals = () => ({
+  ...Object.fromEntries(
+    FP_REPORT_GROUPS.map((group) => [
+      group,
+      Object.fromEntries(
+        [
+          ...DIRECT_FP_METHOD_KEYS,
+          ...FP_AGE_KEYS,
+          ...DIRECT_FP_METHOD_KEYS.flatMap((method) =>
+            FP_AGE_KEYS.map((age) => `${method}_${age}`),
+          ),
+        ].map((key) => [key, 0]),
+      ),
+    ]),
+  ),
+  a1: {
+    residents: { age_10_14: 0, age_15_19: 0, age_20_49: 0, total_wra_15_49: 0 },
+    unmet_need: {
+      age_10_14: 0,
+      age_15_19: 0,
+      age_20_49: 0,
+      total_wra_15_49: 0,
+    },
+    assessed_no: {
+      age_10_14: 0,
+      age_15_19: 0,
+      age_20_49: 0,
+      total_wra_15_49: 0,
+    },
+    not_assessed: {
+      age_10_14: 0,
+      age_15_19: 0,
+      age_20_49: 0,
+      total_wra_15_49: 0,
+    },
+    assessment_coverage: 0,
+    unmet_need_percentage: null,
+  },
+  quarter: {
+    start: null,
+    end: null,
+    last_month_start: null,
+    last_month_end: null,
+  },
+});
+
+const familyPlanningMethodKey = (method) => {
+  const code = String(method?.method_code || "")
+    .trim()
+    .toLowerCase();
+  return DIRECT_FP_METHOD_KEYS.includes(code) ? code : null;
+};
+
+// Calculate age in completed years on the supplied reporting date.
+// Keep this helper at module scope because both the FP and other report
+// aggregators may need it.
+const ageOnDate = (birthDate, onDate) => {
+  if (!birthDate || !onDate) return null;
+  const birth = new Date(`${String(birthDate).slice(0, 10)}T00:00:00`);
+  const date = new Date(`${String(onDate).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(birth.getTime()) || Number.isNaN(date.getTime()))
+    return null;
+  if (date < birth) return null;
+
+  let age = date.getFullYear() - birth.getFullYear();
+  const beforeBirthday =
+    date.getMonth() < birth.getMonth() ||
+    (date.getMonth() === birth.getMonth() && date.getDate() < birth.getDate());
+  if (beforeBirthday) age -= 1;
+  return age;
+};
+
+const ageGroupKey = (age) => {
+  if (age >= 10 && age <= 14) return "age_10_14";
+  if (age >= 15 && age <= 19) return "age_15_19";
+  if (age >= 20 && age <= 49) return "age_20_49";
+  return null;
+};
+
+const aggregateDirectFamilyPlanning = ({
+  clients,
+  methods,
+  visits,
+  residents,
+  residentBirthDateById,
+  quarterStart,
+  quarterEnd,
+  asOfDate,
+  lastMonthStart,
+  lastMonthEnd,
+}) => {
+  const totals = emptyDirectFamilyPlanningTotals();
+  const effectiveEnd = asOfDate || quarterEnd;
+  const effectiveLastMonthEnd =
+    lastMonthEnd < effectiveEnd ? lastMonthEnd : effectiveEnd;
+  totals.quarter = {
+    start: quarterStart,
+    end: quarterEnd,
+    as_of: effectiveEnd,
+    last_month_start: lastMonthStart,
+    last_month_end: effectiveLastMonthEnd,
+  };
+
+  const residentById = new Map(
+    (residents || []).map((resident) => [String(resident.id), resident]),
+  );
+  const clientById = new Map(
+    (clients || []).map((client) => [String(client.id), client]),
+  );
+  const assessmentByClient = new Map();
+  const assessmentRows = [];
+
+  (clients || []).forEach((client) => {
+    if (
+      client.unmet_need_status &&
+      client.unmet_need_status !== "not_assessed"
+    ) {
+      assessmentRows.push({
+        clientId: String(client.id),
+        status: client.unmet_need_status,
+        date: client.unmet_need_assessed_on || client.registration_date || "",
+      });
+    } else if (client.unmet_need_status === "not_assessed") {
+      assessmentRows.push({
+        clientId: String(client.id),
+        status: "not_assessed",
+        date: client.unmet_need_assessed_on || client.registration_date || "",
+      });
+    }
+  });
+  (visits || []).forEach((visit) => {
+    if (visit.unmet_need_status)
+      assessmentRows.push({
+        clientId: String(visit.family_planning_client_id),
+        status: visit.unmet_need_status,
+        date: visit.visit_date || "",
+      });
+  });
+  assessmentRows
+    .filter((row) => row.date && row.date <= effectiveEnd)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .forEach((row) => assessmentByClient.set(row.clientId, row.status));
+
+  const uniqueResidents = new Map();
+  (residents || []).forEach((resident) => {
+    if (
+      String(resident.sex || "")
+        .trim()
+        .toLowerCase() !== "female" ||
+      resident.is_archived === true
+    )
+      return;
+    const age = ageOnDate(resident.birth_date, effectiveEnd);
+    const ageKey = ageGroupKey(age);
+    if (!ageKey) return;
+    uniqueResidents.set(String(resident.id), { resident, ageKey });
+    totals.a1.residents[ageKey] += 1;
+    if (age >= 15 && age <= 49) totals.a1.residents.total_wra_15_49 += 1;
+  });
+
+  uniqueResidents.forEach(({ resident, ageKey }) => {
+    const client = (clients || []).find(
+      (item) => String(item.resident_id) === String(resident.id),
+    );
+    const status = client
+      ? assessmentByClient.get(String(client.id)) || "not_assessed"
+      : "not_assessed";
+    if (status === "yes") {
+      totals.a1.unmet_need[ageKey] += 1;
+      if (ageKey !== "age_10_14") totals.a1.unmet_need.total_wra_15_49 += 1;
+    } else if (status === "no") {
+      totals.a1.assessed_no[ageKey] += 1;
+      if (ageKey !== "age_10_14") totals.a1.assessed_no.total_wra_15_49 += 1;
+    } else {
+      totals.a1.not_assessed[ageKey] += 1;
+      if (ageKey !== "age_10_14") totals.a1.not_assessed.total_wra_15_49 += 1;
+    }
+  });
+  const wra = totals.a1.residents.total_wra_15_49;
+  const assessed = wra - totals.a1.not_assessed.total_wra_15_49;
+  totals.a1.assessment_coverage = wra
+    ? Math.round((assessed / wra) * 10000) / 100
+    : 0;
+
+  const seen = Object.fromEntries(
+    FP_REPORT_GROUPS.map((group) => [group, new Set()]),
+  );
+  const add = (group, method, client, onDate) => {
+    const methodKey = familyPlanningMethodKey(method);
+    if (!methodKey || !client) return;
+    const age = ageOnDate(
+      residentBirthDateById.get(String(client.resident_id)),
+      onDate,
+    );
+    const ageKey = ageGroupKey(age);
+    if (!ageKey) return;
+    const uniqueKey = `${client.id}:${methodKey}`;
+    if (seen[group].has(uniqueKey)) return;
+    seen[group].add(uniqueKey);
+    const target = totals[group];
+    target[methodKey] += 1;
+    target[`${methodKey}_${ageKey}`] += 1;
+    target[ageKey] += 1;
+  };
+
+  for (const method of methods || []) {
+    const client = clientById.get(String(method.family_planning_client_id));
+    if (!client) continue;
+    const methodKey = familyPlanningMethodKey(method);
+    if (!methodKey) continue;
+    const start = method.method_start_date || "";
+    const end = method.method_end_date || "";
+    const dropout = method.dropout_date || "";
+    const transfer = method.transfer_date || "";
+    const clientTransfer = client.transferred_out_date || "";
+    const activeOn = (date, requireCurrentActiveStatus = false) =>
+      Boolean(
+        start &&
+        start <= date &&
+        (!end || end >= date) &&
+        (!dropout || dropout > date) &&
+        (!transfer || transfer > date) &&
+        (!clientTransfer || clientTransfer > date) &&
+        (!requireCurrentActiveStatus ||
+          String(method.method_status || "").toLowerCase() === "active"),
+      );
+
+    if (activeOn(quarterStart))
+      add("current_users_beginning", method, client, quarterStart);
+    if (start >= quarterStart && start <= effectiveEnd) {
+      if (String(method.acceptance_type || "").toLowerCase() === "new")
+        add("new_acceptors", method, client, start);
+      if (
+        ["other", "continuing"].includes(
+          String(method.acceptance_type || "").toLowerCase(),
+        )
+      )
+        add("other_acceptors", method, client, start);
+    }
+    if (dropout >= quarterStart && dropout <= effectiveEnd)
+      add("dropouts", method, client, dropout);
+    if (activeOn(effectiveEnd, true))
+      add("current_users_end", method, client, effectiveEnd);
+    if (
+      start >= lastMonthStart &&
+      start <= effectiveLastMonthEnd &&
+      String(method.acceptance_type || "").toLowerCase() === "new"
+    ) {
+      add("new_acceptors_last_month", method, client, start);
+    }
+  }
+  return totals;
+};
+
 const POSTPARTUM_FIELDS = [
   ["mothers_monitored", "Mothers monitored (source count)"],
   ["total_visits", "Total postpartum visits"],
@@ -484,6 +831,72 @@ const writeFhsisAudit = async (
   } catch (auditError) {
     console.warn("Unable to record FHSIS audit event:", auditError);
   }
+};
+
+const emptyMortalityTotals = () => ({
+  total: { male: 0, female: 0, total: 0 },
+  maternal: { male: 0, female: 0, total: 0 },
+  under_five: { male: 0, female: 0, total: 0 },
+  infant: { male: 0, female: 0, total: 0 },
+  neonatal: { male: 0, female: 0, total: 0 },
+  early_neonatal: { male: 0, female: 0, total: 0 },
+  perinatal: { male: 0, female: 0, total: 0 },
+});
+
+const aggregateMortality = (rows, fetalDeaths = 0) => {
+  const totals = emptyMortalityTotals();
+  const add = (key, sex) => {
+    totals[key].total += 1;
+    if (sex === "male" || sex === "female") totals[key][sex] += 1;
+  };
+  let earlyNeonatal = 0;
+
+  (rows || []).forEach((row) => {
+    const sex = String(row.sex || "")
+      .trim()
+      .toLowerCase();
+    const deathDate = row.date_of_death
+      ? new Date(`${String(row.date_of_death).slice(0, 10)}T00:00:00`)
+      : null;
+    const birthDate = row.date_of_birth
+      ? new Date(`${String(row.date_of_birth).slice(0, 10)}T00:00:00`)
+      : null;
+    const days =
+      birthDate &&
+      deathDate &&
+      !Number.isNaN(birthDate.getTime()) &&
+      !Number.isNaN(deathDate.getTime()) &&
+      deathDate >= birthDate
+        ? (deathDate - birthDate) / 86400000
+        : null;
+    const years =
+      row.age_at_death_years == null ? null : Number(row.age_at_death_years);
+
+    add("total", sex);
+    if (row.death_category === "maternal") add("maternal", sex);
+
+    if (row.death_category === "child") {
+      if (
+        (days != null && days < 5 * 365.2425) ||
+        (days == null && Number.isFinite(years) && years < 5)
+      )
+        add("under_five", sex);
+      if ((days != null && days < 365.2425) || (days == null && years === 0))
+        add("infant", sex);
+      if (days != null && days <= 28) add("neonatal", sex);
+      if (days != null && days <= 7) {
+        add("early_neonatal", sex);
+        earlyNeonatal += 1;
+      }
+    }
+  });
+
+  // Perinatal deaths = fetal deaths + early neonatal deaths.
+  totals.perinatal.total =
+    Math.max(0, Number(fetalDeaths) || 0) + earlyNeonatal;
+  totals.perinatal.male = totals.early_neonatal.male;
+  totals.perinatal.female = totals.early_neonatal.female;
+  return totals;
 };
 
 const emptyOralHealthTotals = () => ({
@@ -620,6 +1033,13 @@ const aggregateOralHealthIndicators = (records) => {
 };
 
 const emptyChildCareTotals = () => ({
+  school_immunization: {
+    td_grade_1: { male: 0, female: 0, total: 0 },
+    mr_grade_1: { male: 0, female: 0, total: 0 },
+    td_grade_7: { male: 0, female: 0, total: 0 },
+    mr_grade_7: { male: 0, female: 0, total: 0 },
+    source_records: 0,
+  },
   immunization: Object.fromEntries(
     [
       "bcg",
@@ -645,6 +1065,21 @@ const emptyChildCareTotals = () => ({
     sac: { male: 0, female: 0, total: 0 },
     adolescents: { male: 0, female: 0, total: 0 },
   },
+  nutrition: {
+    vitamin_a_6_11: null,
+    vitamin_a_12_59_two_doses: null,
+    source_counts: {
+      newborn_tracking: 0,
+      feeding_records: 0,
+      micronutrient_records: 0,
+    },
+    limitations: [
+      "Breastfeeding initiation within 90 minutes cannot be calculated because no initiation time is stored.",
+      "Exclusive breastfeeding through the sixth month and complementary-feeding categories cannot be verified from the current fields alone.",
+      "Preterm/LBW iron supplementation cannot be classified reliably because the child record is not linked to a verified gestational-age or low-birth-weight classification in this source query.",
+      "MNP completion remains unavailable because the schema does not define the required dose schedule or completion threshold.",
+    ],
+  },
   sick_child: Object.fromEntries(
     [
       "sick_infants_6_11_seen",
@@ -665,7 +1100,7 @@ const emptyChildCareTotals = () => ({
     sick_child_consultations: 0,
   },
   limitations: [
-    "CPAB, FIC, CIC, school-based vaccination, breastfeeding duration, complementary-feeding categories, vitamin A, and MNP completion remain blank unless the source fields explicitly support the official definition.",
+    "CPAB, FIC, CIC, breastfeeding duration, complementary-feeding categories, and MNP completion remain blank unless the source fields explicitly support the official definition.",
     "Deworming counts require at least two records with status Given or Completed during the calendar year through the reporting month; children are counted once by age group at the reporting cutoff.",
     "Sick-child indicators count distinct consultation records in the reporting month, classified by the child's age on the consultation date. Repeat consultations are counted as separate encounters.",
   ],
@@ -676,6 +1111,9 @@ const aggregateChildCareIndicators = ({
   immunizations,
   deworming,
   sickChildConsultations,
+  newbornTracking,
+  feedingRecords,
+  micronutrientRecords,
   periodStart,
   periodEnd,
   yearStart,
@@ -740,6 +1178,62 @@ const aggregateChildCareIndicators = ({
     if (["f", "female"].includes(value)) return "female";
     return null;
   };
+
+  // School-age Td/MR indicators use the grade saved on the child profile.
+  // A record is counted only when its vaccine was saved as an administered
+  // immunization in the selected reporting month. Scheduled next vaccines
+  // are not queried or counted.
+  const schoolImmunizationSeen = Object.fromEntries(
+    ["td_grade_1", "mr_grade_1", "td_grade_7", "mr_grade_7"].map((key) => [
+      key,
+      new Set(),
+    ]),
+  );
+  (immunizations || []).forEach((row) => {
+    const childId = String(row.child_health_record_id);
+    const child = childById.get(childId);
+    if (!child || !row.vaccination_date) return;
+
+    // Normalize labels so common saved forms such as "Td", "Tetanus-
+    // Diphtheria (Td)", "MR", and "Measles-Rubella" are recognized.
+    const vaccine = String(row.vaccine_name || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z]/g, "");
+    const gradeText = String(child.grade_level || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    const gradeMatch =
+      gradeText.match(/\b(?:grade|gr)\s*([17])\b/) ||
+      gradeText.match(/^([17])$/);
+    const gradeNumber = gradeMatch?.[1] || null;
+
+    const isTd =
+      vaccine === "td" ||
+      vaccine.includes("tetanusdiphtheria") ||
+      vaccine.includes("tetanustoxoid");
+    const isMr = vaccine === "mr" || vaccine.includes("measlesrubella");
+
+    let key = null;
+    if (isTd && gradeNumber === "1") key = "td_grade_1";
+    else if (isMr && gradeNumber === "1") key = "mr_grade_1";
+    else if (isTd && gradeNumber === "7") key = "td_grade_7";
+    else if (isMr && gradeNumber === "7") key = "mr_grade_7";
+
+    if (key) schoolImmunizationSeen[key].add(childId);
+  });
+  Object.entries(schoolImmunizationSeen).forEach(([key, ids]) => {
+    totals.school_immunization[key].total = ids.size;
+    ids.forEach((id) => {
+      const sex = sexOf(id);
+      if (sex) totals.school_immunization[key][sex]++;
+    });
+  });
+  totals.school_immunization.source_records = Object.values(
+    schoolImmunizationSeen,
+  ).reduce((sum, ids) => sum + ids.size, 0);
+
   Object.entries(uniqueByIndicator).forEach(([key, ids]) => {
     totals.immunization[key].total = ids.size;
     ids.forEach((id) => {
@@ -861,9 +1355,84 @@ const aggregateChildCareIndicators = ({
       }
     }
   });
+  // C2: count Vitamin A only where the source explicitly identifies the
+  // supplement, a qualifying dose, a completed administration status, and date.
+  // Other nutrition indicators remain unavailable until their definitions are
+  // represented explicitly in the source schema.
+  const vitaminAByChild = new Map();
+  (micronutrientRecords || []).forEach((row) => {
+    const childId = String(row.child_health_record_id);
+    const name = String(row.supplement_name || "")
+      .trim()
+      .toLowerCase();
+    const status = String(row.status || "")
+      .trim()
+      .toLowerCase();
+    const date = String(row.supplementation_date || "");
+    if (
+      !childById.has(childId) ||
+      !/vitamin\\s*a|retinol/.test(name) ||
+      !["given", "completed", "administered"].includes(status) ||
+      date < periodStart ||
+      date > periodEnd
+    )
+      return;
+    const dosageText = String(row.dosage || "").replace(/,/g, "");
+    const dosage = Number(dosageText.match(/\\d+(?:\\.\\d+)?/)?.[0]);
+    if (!Number.isFinite(dosage)) return;
+    if (!vitaminAByChild.has(childId)) vitaminAByChild.set(childId, []);
+    vitaminAByChild.get(childId).push({ date, dosage });
+  });
+
+  const ageMonthsAt = (birthDate, date) => {
+    if (!birthDate || !date) return null;
+    const b = new Date(`${birthDate}T00:00:00`);
+    const d = new Date(`${date}T00:00:00`);
+    if (Number.isNaN(b.getTime()) || Number.isNaN(d.getTime()) || d < b)
+      return null;
+    let months =
+      (d.getFullYear() - b.getFullYear()) * 12 + d.getMonth() - b.getMonth();
+    if (d.getDate() < b.getDate()) months--;
+    return months;
+  };
+
+  const vitaminA6To11 = new Set();
+  const vitaminA12To59 = new Set();
+  vitaminAByChild.forEach((records, childId) => {
+    const child = childById.get(childId);
+    const qualifying100k = records.some((r) => r.dosage === 100000);
+    if (
+      qualifying100k &&
+      records.some((r) => {
+        const ageMonths = ageMonthsAt(child.date_of_birth, r.date);
+        return ageMonths >= 6 && ageMonths <= 11 && r.dosage === 100000;
+      })
+    )
+      vitaminA6To11.add(childId);
+
+    const qualifying200kDates = new Set(
+      records
+        .filter((r) => r.dosage === 200000)
+        .filter((r) => {
+          const ageMonths = ageMonthsAt(child.date_of_birth, r.date);
+          return ageMonths >= 12 && ageMonths <= 59;
+        })
+        .map((r) => r.date),
+    );
+    if (qualifying200kDates.size >= 2) vitaminA12To59.add(childId);
+  });
+  totals.nutrition.vitamin_a_6_11 = vitaminA6To11.size;
+  totals.nutrition.vitamin_a_12_59_two_doses = vitaminA12To59.size;
+  totals.nutrition.source_counts = {
+    newborn_tracking: (newbornTracking || []).length,
+    feeding_records: (feedingRecords || []).length,
+    micronutrient_records: (micronutrientRecords || []).length,
+  };
+
   totals.source_counts = {
     children: childById.size,
     immunization_records: (immunizations || []).length,
+    school_age_td_mr_child_totals: totals.school_immunization.source_records,
     deworming_records: (deworming || []).length,
     sick_child_consultations: (sickChildConsultations || []).length,
   };
@@ -930,6 +1499,9 @@ const aggregateMaternalIndicators = ({
   assessments.forEach((a) => {
     const id = String(a.pregnant_woman_id);
     if (!id || id === "undefined") return;
+    const dose = Number(a.td_dose_number || 0);
+    if (dose > (maxTdByWoman.get(id) || 0)) maxTdByWoman.set(id, dose);
+    if (a.__in_reporting_period !== true) return;
     if (Number(a.trimester) === 1) unique.first_trimester_seen.add(id);
     if (Number(a.trimester) === 1 && a.bmi != null) {
       unique.first_trimester_assessed.add(id);
@@ -945,8 +1517,6 @@ const aggregateMaternalIndicators = ({
       )
         unique.first_trimester_high_bmi.add(id);
     }
-    const dose = Number(a.td_dose_number || 0);
-    if (dose > (maxTdByWoman.get(id) || 0)) maxTdByWoman.set(id, dose);
     if (a.iodine_supplement_given === true) unique.iodine_given.add(id);
     if (a.deworming_given === true) unique.deworming_given.add(id);
     if (hasScreeningResult(a.syphilis_screening_status))
@@ -1125,6 +1695,17 @@ const aggregateMaternalDeliveryIndicators = ({
       d.delivery_date || periodEnd,
     );
     const sex = "female";
+    const pregnancyOutcome = String(d.pregnancy_outcome || "").toLowerCase();
+    const isPregnancyLoss = ["miscarriage", "abortion", "ectopic"].includes(
+      pregnancyOutcome,
+    );
+    if (isPregnancyLoss) {
+      if (["miscarriage", "abortion"].includes(pregnancyOutcome)) {
+        totals.deliveries.miscarriage_abortion += 1;
+        increment("miscarriage_abortion", group, sex);
+      }
+      return;
+    }
     totals.deliveries.total += 1;
     increment("deliveries", group, sex);
     const attendant = String(d.attendant_category || "").toLowerCase();
@@ -1172,10 +1753,6 @@ const aggregateMaternalDeliveryIndicators = ({
       totals.deliveries.cesarean += 1;
       increment("cesarean", group, sex);
     }
-    if (["miscarriage", "abortion"].includes(d.pregnancy_outcome)) {
-      totals.deliveries.miscarriage_abortion += 1;
-      increment("miscarriage_abortion", group, sex);
-    }
   });
   outcomes.forEach((o) => {
     const delivery = deliveryById.get(String(o.maternal_delivery_id));
@@ -1185,9 +1762,18 @@ const aggregateMaternalDeliveryIndicators = ({
       woman?.birth_date,
       delivery.delivery_date || periodEnd,
     );
-    const sex =
-      o.sex === "male" ? "male" : o.sex === "female" ? "female" : null;
-    if (o.outcome === "liveborn") {
+    const normalizedOutcomeSex = String(o.sex || "")
+      .trim()
+      .toLowerCase();
+    const sex = ["male", "m"].includes(normalizedOutcomeSex)
+      ? "male"
+      : ["female", "f"].includes(normalizedOutcomeSex)
+        ? "female"
+        : null;
+    const normalizedOutcome = String(o.outcome || "")
+      .trim()
+      .toLowerCase();
+    if (normalizedOutcome === "liveborn") {
       totals.births.live += 1;
       increment("live_births", group, sex);
       if (o.birth_weight_kg == null) {
@@ -1209,7 +1795,10 @@ const aggregateMaternalDeliveryIndicators = ({
         increment("preterm", group, sex);
       }
     }
-    if (o.outcome === "stillborn" || o.outcome === "fetal_death") {
+    if (
+      normalizedOutcome === "stillborn" ||
+      normalizedOutcome === "fetal_death"
+    ) {
       totals.births.fetal_death += 1;
       increment("fetal_death", group, sex);
     }
@@ -1254,9 +1843,17 @@ const aggregateMaternalDeliveryIndicators = ({
   );
   const vitaminAWomen = new Set();
   postpartumSupplements.forEach((s) => {
+    const vitaminADate =
+      s.vitamin_a_date ||
+      postpartumVisits.find(
+        (v) => String(v.id) === String(s.postpartum_visit_id),
+      )?.visit_date;
     if (
       s.vitamin_a_given !== true ||
-      !reviewedVisitIds.has(String(s.postpartum_visit_id))
+      !reviewedVisitIds.has(String(s.postpartum_visit_id)) ||
+      !vitaminADate ||
+      vitaminADate < periodStart ||
+      vitaminADate > periodEnd
     )
       return;
     const womanId = String(s.pregnant_woman_id);
@@ -1268,7 +1865,10 @@ const aggregateMaternalDeliveryIndicators = ({
     );
     increment(
       "postpartum_vitamin_a",
-      ageGroupAtDate(woman?.birth_date, linkedVisit?.visit_date || periodEnd),
+      ageGroupAtDate(
+        woman?.birth_date,
+        vitaminADate || linkedVisit?.visit_date || periodEnd,
+      ),
       "female",
     );
   });
@@ -1420,9 +2020,18 @@ export default function MidwifeNurseFhsisReport() {
   const [nurseId, setNurseId] = useState("");
 
   const [district, setDistrict] = useState(null);
+  const [barangayName, setBarangayName] = useState("");
+  const [assignedBarangayIds, setAssignedBarangayIds] = useState([]);
+  const [assignedBarangays, setAssignedBarangays] = useState([]);
+  const [projectedPopulation, setProjectedPopulation] = useState("");
   const [nurses, setNurses] = useState([]);
   const [bnsReports, setBnsReports] = useState([]);
   const [bhwReports, setBhwReports] = useState([]);
+  const [familyPlanningTotals, setFamilyPlanningTotals] = useState(
+    emptyDirectFamilyPlanningTotals(),
+  );
+  const [familyPlanningSourceSnapshot, setFamilyPlanningSourceSnapshot] =
+    useState({ clients: [], methods: [], visits: [] });
   const [maternalTotals, setMaternalTotals] = useState(emptyMaternalTotals());
   const [childCareTotals, setChildCareTotals] = useState(
     emptyChildCareTotals(),
@@ -1430,12 +2039,19 @@ export default function MidwifeNurseFhsisReport() {
   const [oralHealthTotals, setOralHealthTotals] = useState(
     emptyOralHealthTotals(),
   );
+  const [mortalityTotals, setMortalityTotals] = useState(
+    emptyMortalityTotals(),
+  );
+  const [mortalitySnapshot, setMortalitySnapshot] = useState([]);
   const [oralHealthSnapshot, setOralHealthSnapshot] = useState([]);
   const [childCareSnapshot, setChildCareSnapshot] = useState({
     children: [],
     immunizations: [],
     deworming: [],
     sickChildConsultations: [],
+    newbornTracking: [],
+    feedingRecords: [],
+    micronutrientRecords: [],
   });
   const [maternalSourceSnapshot, setMaternalSourceSnapshot] = useState({
     assessments: [],
@@ -1464,6 +2080,11 @@ export default function MidwifeNurseFhsisReport() {
   const loadReportData = useCallback(async () => {
     setLoading(true);
     setCoverageWarnings([]);
+    setAssignedBarangayIds([]);
+    setAssignedBarangays([]);
+    setBarangayName("");
+    setFamilyPlanningTotals(emptyDirectFamilyPlanningTotals());
+    setFamilyPlanningSourceSnapshot({ clients: [], methods: [], visits: [] });
     setError("");
     setNotice("");
 
@@ -1580,6 +2201,48 @@ export default function MidwifeNurseFhsisReport() {
 
       setExistingReports(priorReportsResult.data || []);
 
+      // Resolve the Midwife's authorized barangays first. A Midwife may
+      // now have multiple active barangay assignments in the same district.
+      // Keep legacy barangay_id as a fallback for accounts not yet migrated.
+      const mchmsToken = sessionStorage.getItem("mchms_session_token");
+      if (!mchmsToken) {
+        throw new Error("Your MCHMS session has expired. Please log in again.");
+      }
+
+      const { data: midwifeBarangayAssignments, error: midwifeBarangayError } =
+        await supabase.rpc("mchms_list_midwife_barangay_assignments", {
+          p_token: mchmsToken,
+        });
+
+      if (midwifeBarangayError) throw midwifeBarangayError;
+
+      const assignedIdsFromTable = (midwifeBarangayAssignments || [])
+        .map((row) => row.barangay_id)
+        .filter((id) => id != null);
+
+      const requestedBarangayIds = assignedIdsFromTable.length
+        ? [...new Set(assignedIdsFromTable.map(String))]
+        : currentUser.barangay_id
+          ? [String(currentUser.barangay_id)]
+          : [];
+
+      const authorizedBarangays = districtBarangays.filter((row) =>
+        requestedBarangayIds.includes(String(row.id)),
+      );
+      const authorizedBarangayIdSet = new Set(
+        authorizedBarangays.map((row) => String(row.id)),
+      );
+
+      if (!authorizedBarangayIdSet.size) {
+        throw new Error(
+          "Your Midwife account has no active barangay assignment in this district. Please ask the administrator to assign at least one barangay.",
+        );
+      }
+
+      setAssignedBarangayIds([...authorizedBarangayIdSet]);
+      setAssignedBarangays(authorizedBarangays);
+      setBarangayName(authorizedBarangays.map((row) => row.name).join(", "));
+
       // --------------------------------------------------
       // CURRENT AND HISTORICAL AREAS ASSIGNED BY THIS MIDWIFE ONLY
       // --------------------------------------------------
@@ -1627,7 +2290,11 @@ export default function MidwifeNurseFhsisReport() {
       // Only areas in this midwife's district are eligible.
       const areasById = new Map(
         assignedAreas
-          .filter((area) => barangayIds.has(String(area.barangay_id)))
+          .filter(
+            (area) =>
+              barangayIds.has(String(area.barangay_id)) &&
+              authorizedBarangayIdSet.has(String(area.barangay_id)),
+          )
           .map((area) => [String(area.id), area]),
       );
 
@@ -1845,12 +2512,29 @@ export default function MidwifeNurseFhsisReport() {
 
       // --------------------------------------------------
       // DIRECT ANC / MATERNAL ASSESSMENT SOURCE RECORDS
-      // Scope through this midwife's assigned local areas -> households -> residents.
+      // Scope through this Midwife's assigned barangays and local areas -> households -> residents.
       // Archived records are retained as valid historical service records.
       // --------------------------------------------------
+      // Calendar-year boundary is used for year-to-date child feeding and
+      // micronutrient source retrieval (including Vitamin A dose history).
+      const yearStart = `${year}-01-01`;
       const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
       const lastDay = new Date(Number(year), Number(month), 0).getDate();
       const periodEnd = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+      const quarterStartMonth = Math.floor((Number(month) - 1) / 3) * 3 + 1;
+      const quarterEndMonth = quarterStartMonth + 2;
+      const quarterStart = `${year}-${String(quarterStartMonth).padStart(2, "0")}-01`;
+      const quarterLastDay = new Date(
+        Number(year),
+        quarterEndMonth,
+        0,
+      ).getDate();
+      const quarterEnd = `${year}-${String(quarterEndMonth).padStart(2, "0")}-${String(quarterLastDay).padStart(2, "0")}`;
+      const lastMonthStart = `${year}-${String(quarterEndMonth).padStart(2, "0")}-01`;
+      const today = new Date();
+      const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+      const asOfDate = quarterEnd < todayIso ? quarterEnd : todayIso;
+      const lastMonthEnd = quarterEnd < asOfDate ? quarterEnd : asOfDate;
       const eligibleLocalAreaIds = [...areasById.keys()];
       let maternalAssessments = [];
       let ancVisits = [];
@@ -1863,32 +2547,94 @@ export default function MidwifeNurseFhsisReport() {
       let childImmunizationRows = [];
       let childDewormingRows = [];
       let sickChildConsultationRows = [];
+      let childNewbornTrackingRows = [];
+      let childFeedingRows = [];
+      let childMicronutrientRows = [];
 
       if (eligibleLocalAreaIds.length) {
-        const { data: householdRows, error: householdError } = await supabase
-          .from("households")
-          .select("id, local_area_id")
-          .in("local_area_id", eligibleLocalAreaIds);
-        if (householdError) throw householdError;
+        const householdRows = await fetchAllByIds({
+          table: "households",
+          columns: "id, local_area_id",
+          foreignKey: "local_area_id",
+          ids: eligibleLocalAreaIds,
+        });
         const householdIds = (householdRows || []).map((row) => row.id);
 
         if (householdIds.length) {
-          const { data: residentRows, error: residentError } = await supabase
-            .from("residents")
-            .select("id, household_id, birth_date")
-            .in("household_id", householdIds);
-          if (residentError) throw residentError;
+          const residentRows = await fetchAllByIds({
+            table: "residents",
+            columns: "id, household_id, birth_date, sex, is_archived",
+            foreignKey: "household_id",
+            ids: householdIds,
+          });
           const residentIds = (residentRows || []).map((row) => row.id);
           const residentBirthDateById = new Map(
             (residentRows || []).map((row) => [String(row.id), row.birth_date]),
           );
 
+          // DIRECT FAMILY PLANNING SOURCE
+          // Read the newly implemented midwife FP module for residents in
+          // this Midwife's verified assigned barangays and local areas only.
+          let familyPlanningClients = [];
+          let familyPlanningMethods = [];
           if (residentIds.length) {
-            const { data: pregnancies, error: pregnancyError } = await supabase
-              .from("pregnant_women")
-              .select("id, resident_id, gravida, is_archived")
-              .in("resident_id", residentIds);
-            if (pregnancyError) throw pregnancyError;
+            familyPlanningClients = await fetchAllByIds({
+              table: "family_planning_clients",
+              columns:
+                "id, resident_id, registration_date, client_status, transferred_out_date, unmet_need_status, unmet_need_assessed_on, reproductive_intention, fecundity_status, sexually_active, currently_pregnant, postpartum_amenorrheic",
+              foreignKey: "resident_id",
+              ids: residentIds,
+              filters: [
+                { op: "lte", column: "registration_date", value: asOfDate },
+              ],
+            });
+            const fpClientIds = familyPlanningClients.map((row) => row.id);
+            if (fpClientIds.length) {
+              familyPlanningMethods = await fetchAllByIds({
+                table: "family_planning_method_records",
+                columns:
+                  "id, family_planning_client_id, method_code, acceptance_type, method_start_date, method_end_date, method_status, dropout_date, transfer_date",
+                foreignKey: "family_planning_client_id",
+                ids: fpClientIds,
+              });
+            }
+          }
+          const familyPlanningVisits = familyPlanningClients.length
+            ? await fetchAllByIds({
+                table: "family_planning_visits",
+                columns:
+                  "id, family_planning_client_id, visit_date, unmet_need_status",
+                foreignKey: "family_planning_client_id",
+                ids: familyPlanningClients.map((row) => row.id),
+                filters: [{ op: "lte", column: "visit_date", value: asOfDate }],
+              })
+            : [];
+          const directFpTotals = aggregateDirectFamilyPlanning({
+            clients: familyPlanningClients,
+            methods: familyPlanningMethods,
+            visits: familyPlanningVisits,
+            residents: residentRows,
+            residentBirthDateById,
+            quarterStart,
+            quarterEnd,
+            asOfDate,
+            lastMonthStart,
+            lastMonthEnd,
+          });
+          setFamilyPlanningTotals(directFpTotals);
+          setFamilyPlanningSourceSnapshot({
+            clients: familyPlanningClients,
+            methods: familyPlanningMethods,
+            visits: familyPlanningVisits,
+          });
+
+          if (residentIds.length) {
+            const pregnancies = await fetchAllByIds({
+              table: "pregnant_women",
+              columns: "id, resident_id, gravida, is_archived",
+              foreignKey: "resident_id",
+              ids: residentIds,
+            });
             pregnancyRows = (pregnancies || []).map((row) => ({
               ...row,
               birth_date:
@@ -1897,42 +2643,53 @@ export default function MidwifeNurseFhsisReport() {
             const pregnancyIds = pregnancyRows.map((row) => row.id);
 
             if (pregnancyIds.length) {
-              const [assessmentResult, visitResult] = await Promise.all([
-                supabase
-                  .from("maternal_assessments")
-                  .select(
+              const [assessmentRows, visitRows] = await Promise.all([
+                fetchAllByIds({
+                  table: "maternal_assessments",
+                  columns:
                     "id, pregnant_woman_id, pregnant_woman_visit_id, assessment_date, trimester, bmi, bmi_category, td_dose_number, iron_folic_acid_given, iron_folic_acid_tablets, calcium_given, calcium_tablets, iodine_supplement_given, deworming_given, deworming_date, syphilis_screening_status, hepatitis_b_screening_status, hiv_screening_status, cbc_done, anemia_status, gestational_diabetes_screened, gestational_diabetes_result",
-                  )
-                  .in("pregnant_woman_id", pregnancyIds)
-                  .gte("assessment_date", periodStart)
-                  .lte("assessment_date", periodEnd),
-                supabase
-                  .from("pregnant_woman_visits")
-                  .select(
+                  foreignKey: "pregnant_woman_id",
+                  ids: pregnancyIds,
+                  filters: [
+                    { op: "lte", column: "assessment_date", value: periodEnd },
+                  ],
+                }).then((rows) =>
+                  rows.map((row) => ({
+                    ...row,
+                    __in_reporting_period:
+                      row.assessment_date >= periodStart &&
+                      row.assessment_date <= periodEnd,
+                  })),
+                ),
+                fetchAllByIds({
+                  table: "pregnant_woman_visits",
+                  columns:
                     "id, pregnant_woman_id, visit_date, gestational_age_weeks",
-                  )
-                  .in("pregnant_woman_id", pregnancyIds)
-                  .lte("visit_date", periodEnd),
+                  foreignKey: "pregnant_woman_id",
+                  ids: pregnancyIds,
+                  filters: [
+                    { op: "lte", column: "visit_date", value: periodEnd },
+                  ],
+                }),
               ]);
-              if (assessmentResult.error) throw assessmentResult.error;
-              if (visitResult.error) throw visitResult.error;
-              maternalAssessments = assessmentResult.data || [];
-              ancVisits = (visitResult.data || []).map((visit) => ({
+              maternalAssessments = assessmentRows;
+              ancVisits = visitRows.map((visit) => ({
                 ...visit,
                 __in_reporting_period:
                   visit.visit_date >= periodStart &&
                   visit.visit_date <= periodEnd,
               }));
-              const deliveryResult = await supabase
-                .from("maternal_deliveries")
-                .select(
+              maternalDeliveries = await fetchAllByIds({
+                table: "maternal_deliveries",
+                columns:
                   "id, pregnant_woman_id, delivery_date, delivery_setting, facility_sector, attendant_category, mode_of_delivery, pregnancy_outcome",
-                )
-                .in("pregnant_woman_id", pregnancyIds)
-                .gte("delivery_date", periodStart)
-                .lte("delivery_date", periodEnd);
-              if (deliveryResult.error) throw deliveryResult.error;
-              maternalDeliveries = deliveryResult.data || [];
+                foreignKey: "pregnant_woman_id",
+                ids: pregnancyIds,
+                filters: [
+                  { op: "gte", column: "delivery_date", value: periodStart },
+                  { op: "lte", column: "delivery_date", value: periodEnd },
+                ],
+              });
 
               // Postpartum visits must use the existing token-validated RPC.
               // Direct PostgREST SELECT uses the anon role in this app's custom
@@ -1984,25 +2741,23 @@ export default function MidwifeNurseFhsisReport() {
               );
               const deliveryIds = maternalDeliveries.map((row) => row.id);
               if (deliveryIds.length) {
-                const { data, error: outcomesError } = await supabase
-                  .from("maternal_birth_outcomes")
-                  .select(
+                maternalBirthOutcomes = await fetchAllByIds({
+                  table: "maternal_birth_outcomes",
+                  columns:
                     "id, maternal_delivery_id, outcome, sex, birth_weight_kg, term_status",
-                  )
-                  .in("maternal_delivery_id", deliveryIds);
-                if (outcomesError) throw outcomesError;
-                maternalBirthOutcomes = data || [];
+                  foreignKey: "maternal_delivery_id",
+                  ids: deliveryIds,
+                });
               }
               const postpartumVisitIds = postpartumVisits.map((row) => row.id);
               if (postpartumVisitIds.length) {
-                const { data, error: supplementsError } = await supabase
-                  .from("postpartum_supplementations")
-                  .select(
-                    "id, postpartum_visit_id, pregnant_woman_id, iron_folic_acid_given, iron_folic_acid_tablets, vitamin_a_given, vitamin_a_dose_iu",
-                  )
-                  .in("postpartum_visit_id", postpartumVisitIds);
-                if (supplementsError) throw supplementsError;
-                postpartumSupplements = data || [];
+                postpartumSupplements = await fetchAllByIds({
+                  table: "postpartum_supplementations",
+                  columns:
+                    "id, postpartum_visit_id, pregnant_woman_id, iron_folic_acid_given, iron_folic_acid_tablets, iron_folic_acid_date, vitamin_a_given, vitamin_a_dose_iu, vitamin_a_date",
+                  foreignKey: "postpartum_visit_id",
+                  ids: postpartumVisitIds,
+                });
               }
             }
           }
@@ -2015,27 +2770,28 @@ export default function MidwifeNurseFhsisReport() {
       // Child Monitoring uses child_health_record_id as the parent key.
       // --------------------------------------------------
       if (eligibleLocalAreaIds.length) {
-        const { data: childHouseholds, error: childHouseholdError } =
-          await supabase
-            .from("households")
-            .select("id")
-            .in("local_area_id", eligibleLocalAreaIds);
-        if (childHouseholdError) throw childHouseholdError;
+        const childHouseholds = await fetchAllByIds({
+          table: "households",
+          columns: "id",
+          foreignKey: "local_area_id",
+          ids: eligibleLocalAreaIds,
+        });
         const childHouseholdIds = (childHouseholds || []).map((row) => row.id);
         if (childHouseholdIds.length) {
-          const { data: childResidents, error: childResidentError } =
-            await supabase
-              .from("residents")
-              .select("id, birth_date")
-              .in("household_id", childHouseholdIds);
-          if (childResidentError) throw childResidentError;
+          const childResidents = await fetchAllByIds({
+            table: "residents",
+            columns: "id, birth_date",
+            foreignKey: "household_id",
+            ids: childHouseholdIds,
+          });
           const childResidentIds = (childResidents || []).map((row) => row.id);
           if (childResidentIds.length) {
-            const { data: childRows, error: childRowsError } = await supabase
-              .from("child_health_records")
-              .select("id, resident_id, date_of_birth, sex")
-              .in("resident_id", childResidentIds);
-            if (childRowsError) throw childRowsError;
+            const childRows = await fetchAllByIds({
+              table: "child_health_records",
+              columns: "id, resident_id, date_of_birth, sex, grade_level",
+              foreignKey: "resident_id",
+              ids: childResidentIds,
+            });
             const residentBirthDate = new Map(
               (childResidents || []).map((row) => [
                 String(row.id),
@@ -2051,39 +2807,106 @@ export default function MidwifeNurseFhsisReport() {
             }));
             const childRecordIds = childHealthRows.map((row) => row.id);
             if (childRecordIds.length) {
-              const [immunizationResult, dewormingResult, sickChildResult] =
-                await Promise.all([
-                  supabase
-                    .from("child_immunization")
-                    .select(
-                      "id, child_health_record_id, vaccination_date, vaccine_name, dose, hepb_timing",
-                    )
-                    .in("child_health_record_id", childRecordIds)
-                    .gte("vaccination_date", periodStart)
-                    .lte("vaccination_date", periodEnd),
-                  supabase
-                    .from("child_deworming")
-                    .select(
-                      "id, child_health_record_id, deworming_date, status",
-                    )
-                    .in("child_health_record_id", childRecordIds)
-                    .gte("deworming_date", `${year}-01-01`)
-                    .lte("deworming_date", periodEnd),
-                  supabase
-                    .from("child_sick_consultations")
-                    .select(
-                      "id, child_health_record_id, consultation_date, diagnosis, vitamin_a_given, ors_given, zinc_given, pneumonia_treatment_status",
-                    )
-                    .in("child_health_record_id", childRecordIds)
-                    .gte("consultation_date", periodStart)
-                    .lte("consultation_date", periodEnd),
-                ]);
-              if (immunizationResult.error) throw immunizationResult.error;
-              if (dewormingResult.error) throw dewormingResult.error;
-              if (sickChildResult.error) throw sickChildResult.error;
-              childImmunizationRows = immunizationResult.data || [];
-              childDewormingRows = dewormingResult.data || [];
-              sickChildConsultationRows = sickChildResult.data || [];
+              [
+                childImmunizationRows,
+                childDewormingRows,
+                sickChildConsultationRows,
+              ] = await Promise.all([
+                fetchAllByIds({
+                  table: "child_immunization",
+                  columns:
+                    "id, child_health_record_id, vaccination_date, vaccine_name, dose, hepb_timing",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    {
+                      op: "gte",
+                      column: "vaccination_date",
+                      value: periodStart,
+                    },
+                    { op: "lte", column: "vaccination_date", value: periodEnd },
+                  ],
+                }),
+                fetchAllByIds({
+                  table: "child_deworming",
+                  columns: "id, child_health_record_id, deworming_date, status",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    {
+                      op: "gte",
+                      column: "deworming_date",
+                      value: `${year}-01-01`,
+                    },
+                    { op: "lte", column: "deworming_date", value: periodEnd },
+                  ],
+                }),
+                fetchAllByIds({
+                  table: "child_sick_consultations",
+                  columns:
+                    "id, child_health_record_id, consultation_date, diagnosis, vitamin_a_given, ors_given, zinc_given, pneumonia_treatment_status",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    {
+                      op: "gte",
+                      column: "consultation_date",
+                      value: periodStart,
+                    },
+                    {
+                      op: "lte",
+                      column: "consultation_date",
+                      value: periodEnd,
+                    },
+                  ],
+                }),
+              ]);
+              [
+                childNewbornTrackingRows,
+                childFeedingRows,
+                childMicronutrientRows,
+              ] = await Promise.all([
+                fetchAllByIds({
+                  table: "child_newborn_tracking",
+                  columns:
+                    "id, child_health_record_id, delivery_date, birth_weight_kg, exclusive_breastfeeding",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    { op: "lte", column: "delivery_date", value: periodEnd },
+                  ],
+                }),
+                fetchAllByIds({
+                  table: "child_feeding",
+                  columns:
+                    "id, child_health_record_id, record_date, breastfeeding_status, complementary_feeding_status, feeding_age_month",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    { op: "gte", column: "record_date", value: yearStart },
+                    { op: "lte", column: "record_date", value: periodEnd },
+                  ],
+                }),
+                fetchAllByIds({
+                  table: "child_micronutrients",
+                  columns:
+                    "id, child_health_record_id, supplementation_date, supplement_name, dosage, status",
+                  foreignKey: "child_health_record_id",
+                  ids: childRecordIds,
+                  filters: [
+                    {
+                      op: "gte",
+                      column: "supplementation_date",
+                      value: yearStart,
+                    },
+                    {
+                      op: "lte",
+                      column: "supplementation_date",
+                      value: periodEnd,
+                    },
+                  ],
+                }),
+              ]);
             }
           }
         }
@@ -2094,6 +2917,9 @@ export default function MidwifeNurseFhsisReport() {
         immunizations: childImmunizationRows,
         deworming: childDewormingRows,
         sickChildConsultations: sickChildConsultationRows,
+        newbornTracking: childNewbornTrackingRows,
+        feedingRecords: childFeedingRows,
+        micronutrientRecords: childMicronutrientRows,
         periodStart,
         periodEnd,
         yearStart: `${year}-01-01`,
@@ -2104,30 +2930,98 @@ export default function MidwifeNurseFhsisReport() {
         immunizations: childImmunizationRows,
         deworming: childDewormingRows,
         sickChildConsultations: sickChildConsultationRows,
+        newbornTracking: childNewbornTrackingRows,
+        feedingRecords: childFeedingRows,
+        micronutrientRecords: childMicronutrientRows,
       });
 
       // --------------------------------------------------
-      // DIRECT ORAL HEALTH SOURCE RECORDS (FHSIS SECTION D)
+      // VERIFIED MORTALITY RECORDS (FHSIS SECTION H)
+      // All linked IDs originate from the Midwife's assigned-area source queries.
+      const mortalityFilters = [];
+      const mortalityResidentIds = [
+        ...new Set(
+          [
+            ...pregnancyRows.map((row) => row.resident_id),
+            ...childHealthRows.map((row) => row.resident_id),
+          ]
+            .filter(Boolean)
+            .map(String),
+        ),
+      ];
+      const pregnancyIds = [
+        ...new Set(
+          pregnancyRows
+            .map((row) => row.id)
+            .filter(Boolean)
+            .map(String),
+        ),
+      ];
+      const childRecordIds = [
+        ...new Set(
+          childHealthRows
+            .map((row) => row.id)
+            .filter(Boolean)
+            .map(String),
+        ),
+      ];
+      if (mortalityResidentIds.length)
+        mortalityFilters.push(
+          `resident_id.in.(${mortalityResidentIds.join(",")})`,
+        );
+      if (pregnancyIds.length)
+        mortalityFilters.push(
+          `pregnant_woman_id.in.(${pregnancyIds.join(",")})`,
+        );
+      if (childRecordIds.length)
+        mortalityFilters.push(
+          `child_health_record_id.in.(${childRecordIds.join(",")})`,
+        );
+      let mortalityRows = [];
+      if (mortalityFilters.length) {
+        mortalityRows = await fetchAllPages(() =>
+          supabase
+            .from("mortality_records")
+            .select(
+              "id, resident_id, pregnant_woman_id, child_health_record_id, sex, date_of_birth, date_of_death, age_at_death_years, death_category, verification_status",
+            )
+            .gte("date_of_death", periodStart)
+            .lte("date_of_death", periodEnd)
+            .eq("verification_status", "verified")
+            .or(mortalityFilters.join(",")),
+        );
+      }
+      const fetalDeathCount = maternalBirthOutcomes.filter((row) =>
+        ["stillborn", "fetal_death"].includes(
+          String(row.outcome || "")
+            .trim()
+            .toLowerCase(),
+        ),
+      ).length;
+      setMortalityTotals(aggregateMortality(mortalityRows, fetalDeathCount));
+      setMortalitySnapshot(mortalityRows);
+
+      //       // DIRECT ORAL HEALTH SOURCE RECORDS (FHSIS SECTION D)
       // Scope records through the Midwife's assigned local areas:
       // local_areas -> households -> residents -> oral_health_services.
       // --------------------------------------------------
       let oralHealthRows = [];
       if (eligibleLocalAreaIds.length) {
-        const { data: oralHouseholds, error: oralHouseholdError } =
-          await supabase
-            .from("households")
-            .select("id")
-            .in("local_area_id", eligibleLocalAreaIds);
-        if (oralHouseholdError) throw oralHouseholdError;
+        const oralHouseholds = await fetchAllByIds({
+          table: "households",
+          columns: "id",
+          foreignKey: "local_area_id",
+          ids: eligibleLocalAreaIds,
+        });
         const oralHouseholdIds = (oralHouseholds || []).map((row) => row.id);
 
         if (oralHouseholdIds.length) {
-          const { data: oralResidents, error: oralResidentError } =
-            await supabase
-              .from("residents")
-              .select("id, birth_date")
-              .in("household_id", oralHouseholdIds);
-          if (oralResidentError) throw oralResidentError;
+          const oralResidents = await fetchAllByIds({
+            table: "residents",
+            columns: "id, birth_date",
+            foreignKey: "household_id",
+            ids: oralHouseholdIds,
+          });
           const oralResidentIds = (oralResidents || []).map((row) => row.id);
 
           if (oralResidentIds.length) {
@@ -2140,20 +3034,24 @@ export default function MidwifeNurseFhsisReport() {
             // Read directly from the same Supabase table used by the
             // Oral Health Services page. Limit the query to residents in this
             // Midwife's assigned local areas and the selected reporting month.
-            const { data: oralServiceRows, error: oralServiceError } =
-              await supabase
-                .from("oral_health_services")
-                .select("*")
-                .in("resident_id", oralResidentIds)
-                .gte("service_date", periodStart)
-                .lte("service_date", periodEnd)
-                .order("service_date", { ascending: false })
-                .order("id", { ascending: false })
-                .limit(5000);
+            const oralServiceRows = await fetchAllByIds({
+              table: "oral_health_services",
+              columns:
+                "id, resident_id, service_date, client_name, birth_date, sex, is_pregnant, oral_examination_done, dmft_case, dmft_score, rehabilitation_done, orally_fit_after_rehabilitation, bohc_received, bohc_type, remarks, recorded_by",
+              foreignKey: "resident_id",
+              ids: oralResidentIds,
+              filters: [
+                { op: "gte", column: "service_date", value: periodStart },
+                { op: "lte", column: "service_date", value: periodEnd },
+              ],
+            });
+            oralServiceRows.sort(
+              (a, b) =>
+                String(b.service_date).localeCompare(String(a.service_date)) ||
+                Number(b.id) - Number(a.id),
+            );
 
-            if (oralServiceError) throw oralServiceError;
-
-            oralHealthRows = (oralServiceRows || []).map((row) => ({
+            oralHealthRows = oralServiceRows.map((row) => ({
               ...row,
               birth_date:
                 row.birth_date ||
@@ -2220,6 +3118,8 @@ export default function MidwifeNurseFhsisReport() {
       setError(err?.message || "Unable to load district source reports.");
       setBnsReports([]);
       setBhwReports([]);
+      setFamilyPlanningTotals(emptyDirectFamilyPlanningTotals());
+      setFamilyPlanningSourceSnapshot({ clients: [], methods: [], visits: [] });
       setMaternalTotals(emptyMaternalTotals());
       setChildCareTotals(emptyChildCareTotals());
       setOralHealthTotals(emptyOralHealthTotals());
@@ -2229,6 +3129,9 @@ export default function MidwifeNurseFhsisReport() {
         immunizations: [],
         deworming: [],
         sickChildConsultations: [],
+        newbornTracking: [],
+        feedingRecords: [],
+        micronutrientRecords: [],
       });
       setMaternalSourceSnapshot({ assessments: [], visits: [] });
       setMaternalDeliveryTotals(emptyMaternalDeliveryTotals());
@@ -2298,7 +3201,9 @@ export default function MidwifeNurseFhsisReport() {
     bhwReports.length > 0 ||
     hasMaternalSourceData ||
     hasChildCareSourceData ||
-    oralHealthSnapshot.length > 0;
+    oralHealthSnapshot.length > 0 ||
+    familyPlanningSourceSnapshot.clients.length > 0 ||
+    familyPlanningSourceSnapshot.methods.length > 0;
 
   const buildReportData = () => ({
     report_type: "midwife_nurse_fhsis",
@@ -2310,6 +3215,13 @@ export default function MidwifeNurseFhsisReport() {
     district: {
       id: districtId,
       name: district?.name || "",
+    },
+    reporting_location: {
+      barangay_name: barangayName,
+      city_name: "Ormoc City",
+      province_name: "Leyte",
+      projected_population:
+        projectedPopulation === "" ? null : Number(projectedPopulation),
     },
     prepared_by: {
       midwife_id: currentUser.id,
@@ -2334,25 +3246,44 @@ export default function MidwifeNurseFhsisReport() {
         maternalDeliverySnapshot.postpartumVisits.length,
       child_health_records: childCareSnapshot.children.length,
       child_immunization_records: childCareSnapshot.immunizations.length,
+      school_age_td_mr_child_totals:
+        childCareTotals.school_immunization?.source_records || 0,
       child_deworming_records: childCareSnapshot.deworming.length,
       child_sick_consultation_records:
         childCareSnapshot.sickChildConsultations.length,
+      child_newborn_tracking_records: childCareSnapshot.newbornTracking.length,
+      child_feeding_records: childCareSnapshot.feedingRecords.length,
+      child_micronutrient_records:
+        childCareSnapshot.micronutrientRecords.length,
       oral_health_service_records: oralHealthSnapshot.length,
+      verified_mortality_records: mortalitySnapshot.length,
+      family_planning_client_records:
+        familyPlanningSourceSnapshot.clients.length,
+      family_planning_method_records:
+        familyPlanningSourceSnapshot.methods.length,
+      family_planning_visit_records: familyPlanningSourceSnapshot.visits.length,
     },
     bns_child_indicators: bnsTotals,
     bhw_maternal_community_indicators: {
       ...bhwTotals,
+      family_planning: familyPlanningTotals,
       maternal_postpartum_indicators: postpartumTotals,
     },
     maternal_anc_indicators: maternalTotals,
     maternal_delivery_postpartum_indicators: maternalDeliveryTotals,
     child_care_service_indicators: childCareTotals,
+    mortality_indicators: mortalityTotals,
     oral_health_service_indicators: oralHealthTotals,
     indicator_limitations: [
       "Historical assignment end dates are unavailable; inactive assignments require recorded review by this midwife.",
       "Valid historical reports are retained regardless of worker retirement or patient archive status.",
       "This consolidation combines approved BNS and reviewed BHW report_data with direct ANC and maternal_assessment records from the midwife-assigned local areas.",
-      "Family-planning age groups are separated from contraceptive methods.",
+      "Family-planning indicators are calculated directly from family_planning_clients, family_planning_visits, family_planning_method_records, and residents in the midwife's assigned local areas.",
+      "Family-planning A2 values use the calendar quarter containing the selected reporting month: beginning users on the first day, acceptors and dropouts during the quarter, ending users on the last day, and new acceptors during the quarter's last month.",
+      "Family-planning method age groups are calculated on the applicable snapshot or event date and include ages 10-14, 15-19, and 20-49. The 10-14 group is shown separately and is not included in total WRA aged 15-49.",
+      "Family-planning unmet need is based on the latest available client-profile or visit assessment. Missing or not_assessed values are not treated as no unmet need.",
+      "When the quarter has not ended, quarterly FP figures are provisional and may change as additional events are recorded.",
+      "The projected population is user-entered only when an official barangay figure is available; no population estimate is invented from registered residents.",
       "Array record counts represent source snapshot records and are not added to numeric indicators.",
       "Prenatal trimester counts represent visit entries, not necessarily unique pregnant women.",
       "Iron-folic acid and calcium completion remain unavailable because the schema has tablet counts but no verified completion threshold. These cells are intentionally blank.",
@@ -2363,7 +3294,10 @@ export default function MidwifeNurseFhsisReport() {
       "Postpartum counts are supplementary source totals, not unique district mothers; missing or overlapping snapshots are excluded and cutoffs may differ.",
       "The age_0_11 and age_0_12 BNS indicators are separate and must not be added together as a unique-child total.",
       "Section C direct child-care indicators use child_health_records and linked child_immunization, child_deworming, and child_sick_consultations records from assigned areas. Sick-child indicators count distinct consultation records in the reporting month and classify age on consultation date; repeat encounters are counted separately.",
+      "School-age Td/MR totals use child_health_records.grade_level and child_immunization.vaccine_name records dated in the selected reporting month. Recognized labels include Td/Tetanus-Diphtheria and MR/Measles-Rubella. Grade 1 and Grade 7 counts are distinct children by vaccine and sex. Eligible-population denominators are not inferred from registered child records and must be supplied from the official school/area population.",
       "BNS child-monitoring arrays are supplementary source-record counts. Immunization A1 values are classified from administered vaccine_name and dose; HepB within 24 hours is counted only when hepb_timing explicitly indicates the timing.",
+      "Section C school-age Td/MR labels follow the selected reporting month. Grade 1 and Grade 7 counts remain blank until the child/immunization source records include a verified school-grade or school-level field; age alone is not used to infer grade.",
+      "Section C2 Vitamin A counts use child_micronutrients only when supplement_name identifies Vitamin A, status explicitly indicates administration, dosage is exactly 100000 or 200000 IU, and age is calculated on supplementation_date. Breastfeeding initiation time, exclusive breastfeeding continuity, preterm/LBW iron eligibility, complementary-feeding category completion, and MNP completion remain unavailable because the current schema does not capture all required criteria.",
       "Section D oral-health indicators use oral_health_services linked to residents in the Midwife assigned local areas. Each resident is counted once per indicator in the reporting month; age is calculated on service_date.",
       "Section E is limited to maternal-relevant indicators: E3 remains blank until two completed deworming doses for WRA aged 20-49 can be verified; E4 reuses maternal HIV, syphilis, and Hepatitis B screening reported in Section B1 and is not double-counted.",
       "Section H reports fetal deaths from maternal_birth_outcomes. Total, maternal, under-five, infant, neonatal, early neonatal, and perinatal deaths remain blank until a verified death registry with dates and classifications is available.",
@@ -2377,7 +3311,11 @@ export default function MidwifeNurseFhsisReport() {
     district_id: districtId,
     midwife_id: currentUser.id,
     nurse_id: selectedNurse?.id || null,
+    assigned_barangay_ids: assignedBarangayIds,
+    assigned_barangay_names: assignedBarangays.map((row) => row.name),
     source_rules: {
+      midwife_barangay_scope:
+        "active midwife_barangay_assignments within the Midwife's district; legacy users.barangay_id fallback only when no assignment rows exist",
       bns_status: "approved",
       bhw_status: "reviewed",
 
@@ -2407,11 +3345,33 @@ export default function MidwifeNurseFhsisReport() {
         maternalDeliverySnapshot.postpartumSupplements,
     },
     oral_health_source: { oral_health_services: oralHealthSnapshot },
+    mortality_source: {
+      verified_records: mortalitySnapshot,
+      aggregation:
+        "verified mortality_records dated within the reporting month; fetal deaths are sourced from maternal_birth_outcomes",
+    },
+    family_planning_source: {
+      clients: familyPlanningSourceSnapshot.clients,
+      visits: familyPlanningSourceSnapshot.visits,
+      method_records: familyPlanningSourceSnapshot.methods,
+      aggregation:
+        "calendar-quarter snapshots and events; latest recorded unmet-need assessment per client",
+    },
+    reporting_location: {
+      barangay_name: barangayName,
+      city_name: "Ormoc City",
+      province_name: "Leyte",
+      projected_population:
+        projectedPopulation === "" ? null : Number(projectedPopulation),
+    },
     child_care_source: {
       child_health_records: childCareSnapshot.children,
       immunizations: childCareSnapshot.immunizations,
       deworming: childCareSnapshot.deworming,
       sick_child_consultations: childCareSnapshot.sickChildConsultations,
+      newborn_tracking: childCareSnapshot.newbornTracking,
+      feeding_records: childCareSnapshot.feedingRecords,
+      micronutrient_records: childCareSnapshot.micronutrientRecords,
     },
     bns_child_monthly_reports: bnsReports.map((report) => ({
       source_type: "bns_child_monthly_reports",
@@ -2491,7 +3451,7 @@ export default function MidwifeNurseFhsisReport() {
 
     if (!hasSourceReports) {
       setError(
-        "There are no eligible BNS, BHW, or ANC source records for this period in your assigned areas.",
+        "There are no eligible BNS, BHW, or ANC source records for this period in your assigned barangays and areas.",
       );
       return;
     }
@@ -2515,7 +3475,7 @@ export default function MidwifeNurseFhsisReport() {
       // Verify the current midwife and district against the database.
       const { data: midwifeCheck, error: midwifeError } = await supabase
         .from("users")
-        .select("id, role, district_id, is_active, is_retired")
+        .select("id, role, district_id, barangay_id, is_active, is_retired")
         .eq("id", currentUser.id)
         .maybeSingle();
 
@@ -2530,6 +3490,40 @@ export default function MidwifeNurseFhsisReport() {
       ) {
         throw new Error(
           "Your account or district assignment changed. Please refresh.",
+        );
+      }
+
+      // Recheck the multi-barangay assignment at submission time so a
+      // revoked barangay cannot remain in a stale page session.
+      const mchmsToken = sessionStorage.getItem("mchms_session_token");
+      if (!mchmsToken) {
+        throw new Error("Your MCHMS session has expired. Please log in again.");
+      }
+
+      const { data: currentBarangayAssignments, error: currentBarangayError } =
+        await supabase.rpc("mchms_list_midwife_barangay_assignments", {
+          p_token: mchmsToken,
+        });
+
+      if (currentBarangayError) throw currentBarangayError;
+
+      const currentAssignedIds = (currentBarangayAssignments || [])
+        .map((row) => String(row.barangay_id))
+        .filter(Boolean);
+      const effectiveCurrentIds = currentAssignedIds.length
+        ? [...new Set(currentAssignedIds)]
+        : midwifeCheck?.barangay_id != null
+          ? [String(midwifeCheck.barangay_id)]
+          : [];
+
+      if (
+        effectiveCurrentIds.length !== assignedBarangayIds.length ||
+        !assignedBarangayIds.every((id) =>
+          effectiveCurrentIds.includes(String(id)),
+        )
+      ) {
+        throw new Error(
+          "Your barangay assignments changed while this report was open. Refresh the report before submitting.",
         );
       }
 
@@ -2699,7 +3693,7 @@ export default function MidwifeNurseFhsisReport() {
         district_id: districtId,
         midwife_id: currentUser.id,
         nurse_id: selectedNurse.id,
-        report_title: `District FHSIS Report - ${MONTHS[month - 1]} ${year}`,
+        report_title: `Midwife FHSIS Report - ${MONTHS[month - 1]} ${year}`,
         report_data: buildReportData(),
         source_snapshot: buildSourceSnapshot(),
         status: "submitted",
@@ -2823,11 +3817,17 @@ export default function MidwifeNurseFhsisReport() {
         month,
         year,
         districtName: district.name,
+        barangayName,
+        cityName: "Ormoc City",
+        projectedPopulation:
+          projectedPopulation === "" ? null : Number(projectedPopulation),
+        familyPlanningTotals,
         midwifeName: displayName(currentUser),
         nurseName: selectedNurse ? displayName(selectedNurse) : "Not selected",
         bnsTotals,
         bhwTotals: {
           ...bhwTotals,
+          family_planning: familyPlanningTotals,
           maternal_postpartum_indicators: postpartumTotals,
         },
         maternalTotals,
@@ -2852,6 +3852,10 @@ export default function MidwifeNurseFhsisReport() {
           reporting_year: year,
           bns_source_count: bnsReports.length,
           bhw_source_count: bhwReports.length,
+          family_planning_client_count:
+            familyPlanningSourceSnapshot.clients.length,
+          family_planning_method_count:
+            familyPlanningSourceSnapshot.methods.length,
         },
       );
     } catch (err) {
@@ -2882,6 +3886,12 @@ export default function MidwifeNurseFhsisReport() {
         month: report.reporting_month,
         year: report.reporting_year,
         districtName: d.district?.name || district?.name,
+        barangayName: d.reporting_location?.barangay_name || "",
+        cityName: d.reporting_location?.city_name || "Ormoc City",
+        projectedPopulation: d.reporting_location?.projected_population ?? null,
+        familyPlanningTotals:
+          d.bhw_maternal_community_indicators?.family_planning ||
+          emptyDirectFamilyPlanningTotals(),
         midwifeName: d.prepared_by?.name,
         nurseName: d.submitted_to?.name,
         bnsTotals: d.bns_child_indicators,
@@ -2905,7 +3915,7 @@ export default function MidwifeNurseFhsisReport() {
   const renderMaternalSection = () => (
     <SectionCard
       title="ANC and Maternal Assessment Indicators (FHSIS B1)"
-      description="Unique pregnant women counted from maternal_assessments and pregnant_woman_visits in this midwife's assigned local areas."
+      description="Unique pregnant women counted from maternal_assessments and pregnant_woman_visits in this Midwife's assigned barangays and local areas."
       icon={ClipboardList}
     >
       <div className="bg-slate-50 px-5 py-3 text-xs text-slate-600">
@@ -3121,10 +4131,62 @@ export default function MidwifeNurseFhsisReport() {
     </SectionCard>
   );
 
+  const renderMortalitySection = () => (
+    <SectionCard
+      title="Mortality and Birth Outcome Indicators (FHSIS H)"
+      description="Verified mortality records for the reporting month; fetal deaths are derived from recorded maternal birth outcomes."
+      icon={Activity}
+    >
+      <MetricTable
+        rows={[
+          {
+            key: "total",
+            label: "Total verified deaths",
+            value: mortalityTotals.total.total,
+          },
+          {
+            key: "maternal",
+            label: "Maternal deaths",
+            value: mortalityTotals.maternal.total,
+          },
+          {
+            key: "under_five",
+            label: "Under-five deaths",
+            value: mortalityTotals.under_five.total,
+          },
+          {
+            key: "infant",
+            label: "Infant deaths (under 1 year)",
+            value: mortalityTotals.infant.total,
+          },
+          {
+            key: "neonatal",
+            label: "Neonatal deaths (0–28 days)",
+            value: mortalityTotals.neonatal.total,
+          },
+          {
+            key: "early_neonatal",
+            label: "Early neonatal deaths (0–7 days)",
+            value: mortalityTotals.early_neonatal.total,
+          },
+          {
+            key: "perinatal",
+            label: "Perinatal deaths (fetal + early neonatal)",
+            value: mortalityTotals.perinatal.total,
+          },
+        ]}
+      />
+      <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+        Verified mortality records: {mortalitySnapshot.length}.
+        Sex-disaggregated totals are retained in the report data.
+      </p>
+    </SectionCard>
+  );
+
   const renderBhwSection = () => (
     <SectionCard
       title="BHW Maternal and Community Indicators"
-      description="Consolidated from reviewed BHW reports covering eligible assigned areas."
+      description="Consolidated from reviewed BHW reports covering eligible assigned barangays and areas."
       icon={HeartPulse}
     >
       <div className="bg-slate-50 px-5 py-3 text-sm text-slate-600">
@@ -3186,8 +4248,72 @@ export default function MidwifeNurseFhsisReport() {
             Family planning indicators
           </h3>
           <p className="mt-1 text-xs text-slate-500">
-            Age groups are separate from contraceptive methods. These totals
-            reflect the values actually present in the saved BHW reports.
+            Direct totals from the new Midwife Family Planning module, scoped to
+            residents in this Midwife's assigned barangays and local areas. Age
+            groups are calculated from resident birth dates. Source records:{" "}
+            {familyPlanningSourceSnapshot.clients.length} clients and{" "}
+            {familyPlanningSourceSnapshot.methods.length} method records.
+          </p>
+        </div>
+
+        <div className="mx-5 mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <h4 className="text-sm font-semibold text-slate-800">
+            A1. Modern FP unmet need
+          </h4>
+          <p className="mt-1 text-xs text-slate-600">
+            Latest recorded assessment per registered FP client. Residents
+            without an FP profile or assessment remain not assessed; they are
+            not counted as having no unmet need.
+          </p>
+          <MetricTable
+            rows={[
+              {
+                key: "res_10_14",
+                label: "Female residents aged 10–14",
+                value: familyPlanningTotals.a1?.residents?.age_10_14 ?? 0,
+              },
+              {
+                key: "res_15_19",
+                label: "Female residents aged 15–19",
+                value: familyPlanningTotals.a1?.residents?.age_15_19 ?? 0,
+              },
+              {
+                key: "res_20_49",
+                label: "Female residents aged 20–49",
+                value: familyPlanningTotals.a1?.residents?.age_20_49 ?? 0,
+              },
+              {
+                key: "res_total",
+                label: "Total female WRA aged 15–49",
+                value: familyPlanningTotals.a1?.residents?.total_wra_15_49 ?? 0,
+              },
+              {
+                key: "need_yes",
+                label: "WRA assessed with unmet need",
+                value:
+                  familyPlanningTotals.a1?.unmet_need?.total_wra_15_49 ?? 0,
+              },
+              {
+                key: "need_no",
+                label: "WRA assessed without unmet need",
+                value:
+                  familyPlanningTotals.a1?.assessed_no?.total_wra_15_49 ?? 0,
+              },
+              {
+                key: "need_na",
+                label: "WRA not assessed",
+                value:
+                  familyPlanningTotals.a1?.not_assessed?.total_wra_15_49 ?? 0,
+              },
+            ]}
+          />
+          <p className="mt-2 text-xs text-amber-800">
+            Estimated WRA denominator:{" "}
+            {projectedPopulation === ""
+              ? "pending official projected population"
+              : `${Math.round(Number(projectedPopulation) * 0.2565).toLocaleString()} (25.65% of ${Number(projectedPopulation).toLocaleString()})`}
+            . Assessment coverage:{" "}
+            {familyPlanningTotals.a1?.assessment_coverage ?? 0}%.
           </p>
         </div>
 
@@ -3203,7 +4329,7 @@ export default function MidwifeNurseFhsisReport() {
               ].map((item) => ({
                 key: item.key,
                 label: item.label,
-                value: bhwTotals.family_planning[key][item.key],
+                value: familyPlanningTotals[key][item.key],
               }))}
             />
           </div>
@@ -3240,7 +4366,7 @@ export default function MidwifeNurseFhsisReport() {
         <SourceReportList
           title="BHW source reports"
           reports={bhwReports}
-          emptyText="No reviewed BHW reports cover eligible assigned areas for this period."
+          emptyText="No reviewed BHW reports cover eligible assigned barangays and areas for this period."
         />
       </div>
     </SectionCard>
@@ -3371,6 +4497,42 @@ export default function MidwifeNurseFhsisReport() {
 
             <div>
               <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                Barangay / assigned area
+              </label>
+              <div className="flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-700">
+                {barangayName ||
+                  (loading ? "Loading…" : "No assigned barangay")}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                City / Municipality
+              </label>
+              <div className="flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-700">
+                Ormoc City
+              </div>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                2026 projected barangay population (optional)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={projectedPopulation}
+                onChange={(event) => setProjectedPopulation(event.target.value)}
+                placeholder="Enter official figure when available"
+                disabled={loading || submitting}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
+              />
+              <p className="mt-1 text-xs text-slate-500">
+                Leave blank until you obtain the official projected population.
+                The PDF will not invent an estimated WRA denominator.
+              </p>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
                 District
               </label>
               <div className="flex min-h-[42px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-700">
@@ -3492,6 +4654,7 @@ export default function MidwifeNurseFhsisReport() {
               {renderBnsSection()}
               {renderMaternalSection()}
               {renderOralHealthSection()}
+              {renderMortalitySection()}
               {renderBhwSection()}
             </div>
 

@@ -143,6 +143,13 @@ function normalizePregnancyData(data) {
       String(normalized.husband_name ?? "").trim() || null;
   }
 
+  // MC Book Number is optional and is carried through both online and offline saves.
+  // Older queued records without this property remain unchanged.
+  if (Object.prototype.hasOwnProperty.call(normalized, "mc_book_number")) {
+    normalized.mc_book_number =
+      String(normalized.mc_book_number ?? "").trim() || null;
+  }
+
   return normalized;
 }
 

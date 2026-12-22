@@ -74,6 +74,9 @@ function formatMonthYear(month, year) {
 }
 
 function getPregnantWomenCount(report) {
+  const trackedTotal = report?.report_data?.pregnancy_tracking?.total;
+  if (trackedTotal !== undefined && trackedTotal !== null)
+    return Number(trackedTotal) || 0;
   return Array.isArray(report?.report_data?.pregnant_women)
     ? report.report_data.pregnant_women.length
     : 0;
@@ -141,6 +144,7 @@ export default function MidwifeMonthlyReports() {
   const [reports, setReports] = useState([]);
   const [bhwUsers, setBhwUsers] = useState([]);
   const [districtName, setDistrictName] = useState("");
+  const [assignedBarangayNames, setAssignedBarangayNames] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -180,7 +184,7 @@ export default function MidwifeMonthlyReports() {
         );
       }
 
-      // 1. Resolve the Midwife's district and its barangays.
+      // 1. Resolve the Midwife's district and active barangay scope.
       const { data: districtData, error: districtError } = await supabase
         .from("districts")
         .select("id, name")
@@ -195,23 +199,63 @@ export default function MidwifeMonthlyReports() {
         .eq("district_id", currentUser.district_id);
       if (barangayError) throw barangayError;
 
-      const barangays = barangayData || [];
-      const barangayIds = [
-        ...new Set(
-          barangays
-            .map((barangay) => Number(barangay.id))
-            .filter((id) => Number.isSafeInteger(id) && id > 0),
+      const districtBarangays = barangayData || [];
+      const districtBarangayMap = new Map(
+        districtBarangays.map((barangay) => [String(barangay.id), barangay]),
+      );
+
+      // The login session may expose assigned_barangay_ids and/or
+      // assigned_barangays. Keep the legacy barangay_id fallback for older
+      // sessions, but never silently grant access to the whole district.
+      const sessionIds = Array.isArray(currentUser.assigned_barangay_ids)
+        ? currentUser.assigned_barangay_ids
+        : [];
+      const sessionBarangays = Array.isArray(currentUser.assigned_barangays)
+        ? currentUser.assigned_barangays
+        : [];
+      const rawAssignedIds = [
+        ...sessionIds,
+        ...sessionBarangays.map((item) =>
+          item && typeof item === "object"
+            ? (item.id ?? item.barangay_id)
+            : item,
         ),
       ];
+      if (rawAssignedIds.length === 0 && currentUser.barangay_id != null) {
+        rawAssignedIds.push(currentUser.barangay_id);
+      }
+
+      const authorizedIds = [
+        ...new Set(
+          rawAssignedIds
+            .filter(
+              (id) => id !== null && id !== undefined && String(id).trim(),
+            )
+            .map(String)
+            .filter((id) => districtBarangayMap.has(id)),
+        ),
+      ];
+      const authorizedBarangays = authorizedIds
+        .map((id) => districtBarangayMap.get(id))
+        .filter(Boolean);
+      const barangayIds = authorizedBarangays.map((barangay) => barangay.id);
+
+      setAssignedBarangayNames(
+        authorizedBarangays.map((barangay) => barangay.name),
+      );
 
       if (barangayIds.length === 0) {
         setBhwUsers([]);
         setReports([]);
         setSelectedReport(null);
+        setError(
+          "No active barangay assignment was found for your account in this district. Please contact the CHO administrator.",
+        );
         return;
       }
 
-      // 2. Find BHW accounts whose assigned barangay belongs to this district.
+      // 2. Find BHW accounts whose assigned barangay is within this
+      // Midwife's authorized barangays, not every barangay in the district.
       const { data: userData, error: userError } = await supabase
         .from("users")
         .select(
@@ -261,7 +305,7 @@ export default function MidwifeMonthlyReports() {
         districtBhwUsers.map((user) => [String(user.id), user]),
       );
       const barangayMap = new Map(
-        barangays.map((barangay) => [String(barangay.id), barangay]),
+        authorizedBarangays.map((barangay) => [String(barangay.id), barangay]),
       );
       const combinedReports = (reportData || [])
         .filter((report) => userMap.has(String(report.bhw_id)))
@@ -345,7 +389,7 @@ export default function MidwifeMonthlyReports() {
           <div className="flex flex-col items-center gap-3">
             <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
             <p className="text-sm text-gray-500">
-              Loading district BHW monthly pregnancy reports...
+              Loading assigned-barangay BHW monthly pregnancy reports...
             </p>
           </div>
         </div>
@@ -369,9 +413,14 @@ export default function MidwifeMonthlyReports() {
                 Monthly Pregnancy Reports
               </h1>
               <p className="text-sm text-gray-500">
-                Review monthly reports submitted by BHWs assigned to your
-                district
-                {districtName ? ` — ${districtName}` : ""}.
+                Review monthly reports submitted by BHWs in your assigned
+                barangays
+                {assignedBarangayNames.length
+                  ? ` — ${assignedBarangayNames.join(", ")}`
+                  : districtName
+                    ? ` — ${districtName}`
+                    : ""}
+                .
               </p>
             </div>
           </div>
@@ -474,12 +523,13 @@ export default function MidwifeMonthlyReports() {
             <UserRound className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />
             <div>
               <p className="font-semibold text-blue-900">
-                Non-retired BHW accounts in your district
+                Non-retired BHW accounts in your assigned barangays
               </p>
               <p className="mt-1 text-sm text-blue-800">
-                Reports are shown according to the BHW's assigned barangay and
-                your district, not who created the account. Previously submitted
-                reports from retired workers remain available.
+                Reports are limited to BHWs whose assigned barangays are
+                assigned to you and belong to your district, not who created the
+                account. Previously submitted reports from retired workers
+                remain available.
               </p>
             </div>
           </div>
@@ -561,8 +611,8 @@ export default function MidwifeMonthlyReports() {
               </h3>
               <p className="mt-1 max-w-md text-sm text-gray-500">
                 {bhwUsers.length === 0
-                  ? "No matching reports found; retired workers may still have historical reports."
-                  : "No reports from district BHW accounts match the current search and status filter."}
+                  ? "No BHW accounts or reports were found in your assigned barangays; retired workers may still have historical reports."
+                  : "No reports from BHWs in your assigned barangays match the current search and status filter."}
               </p>
               {searchTerm && (
                 <button

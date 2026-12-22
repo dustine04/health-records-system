@@ -206,6 +206,7 @@ const emptyForm = () => ({
   contact_number: "",
   resident_id: "",
   family_record_no: "",
+  mc_book_number: "",
   date_of_registration: today(),
 
   gravida: "",
@@ -1015,6 +1016,7 @@ export default function BhwPregnantWomen() {
     const initialData = {
       resident_id: String(record.resident_id ?? ""),
       family_record_no: record.family_record_no || "",
+      mc_book_number: record.mc_book_number || "",
       date_of_registration: record.date_of_registration || "",
 
       gravida: record.gravida != null ? String(record.gravida) : "",
@@ -1194,6 +1196,7 @@ export default function BhwPregnantWomen() {
       ...vitalValues,
       resident_id: combined ? null : Number(form.resident_id),
       family_record_no: form.family_record_no.trim() || null,
+      mc_book_number: form.mc_book_number.trim() || null,
       date_of_registration: form.date_of_registration,
 
       gravida: form.gravida !== "" ? Number(form.gravida) : null,
@@ -1452,6 +1455,7 @@ export default function BhwPregnantWomen() {
       return [
         getFullName(resident),
         record.family_record_no,
+        record.mc_book_number,
         resident?.households?.household_code,
         resident?.households?.local_areas?.name,
       ].some((value) =>
@@ -2252,6 +2256,14 @@ export default function BhwPregnantWomen() {
                         value={form.family_record_no}
                         onChange={handleChange}
                         placeholder="Family record number"
+                      />
+
+                      <FormField
+                        label="MC Book Number"
+                        name="mc_book_number"
+                        value={form.mc_book_number}
+                        onChange={handleChange}
+                        placeholder="Maternal Care book number"
                       />
 
                       <FormField

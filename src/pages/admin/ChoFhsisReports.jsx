@@ -21,7 +21,6 @@ import {
 import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
 import { downloadMidwifeNurseFhsisPdf } from "../../utils/midwifeNurseFhsisPdf";
-import { downloadChoMonthlyFhsisPdf } from "../../utils/choMonthlyFhsisPdf";
 
 const MONTHS = [
   "January",
@@ -59,6 +58,85 @@ const BNS_AGE_GROUPS = [
   { key: "age_13_23", label: "13–23 months" },
   { key: "age_24_59", label: "24–59 months" },
 ];
+
+// New direct-data sections saved by the aligned Midwife/Nurse FHSIS report.
+// These values are read from the submitted report snapshot; this CHO screen
+// does not recalculate patient-level indicators.
+const DIRECT_FHSIS_SECTIONS = [
+  ["maternal_anc_indicators", "Section B1 – ANC and Maternal Assessment"],
+  [
+    "maternal_delivery_postpartum_indicators",
+    "Section B2–B3 – Delivery and Postpartum",
+  ],
+  ["child_care_service_indicators", "Section C – Child Care and Services"],
+  [
+    "oral_health_service_indicators",
+    "Section D – Oral Health Care and Services",
+  ],
+];
+
+const flattenIndicatorRows = (value, prefix = "") => {
+  if (value === null || value === undefined) {
+    return prefix
+      ? [{ key: prefix, label: label(prefix), value: "Not available" }]
+      : [];
+  }
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return prefix ? [{ key: prefix, label: label(prefix), value }] : [];
+  }
+  if (Array.isArray(value)) return [];
+  if (!isObject(value)) return [];
+  return Object.entries(value).flatMap(([key, child]) => {
+    if (["source_counts", "limitations"].includes(key)) return [];
+    const next = prefix ? `${prefix}.${key}` : key;
+    return flattenIndicatorRows(child, next);
+  });
+};
+
+const aggregateNestedIndicators = (reports, dataKey) => {
+  const result = {};
+  const addNested = (target, source) => {
+    if (!isObject(source)) return;
+    Object.entries(source).forEach(([key, value]) => {
+      if (["source_counts", "limitations"].includes(key)) return;
+      if (typeof value === "number" && Number.isFinite(value)) {
+        target[key] =
+          (typeof target[key] === "number" ? target[key] : 0) + value;
+      } else if (isObject(value)) {
+        if (!isObject(target[key])) target[key] = {};
+        addNested(target[key], value);
+      } else if (value === null && target[key] === undefined) {
+        target[key] = null;
+      }
+    });
+  };
+  reports.forEach((report) => {
+    const data = isObject(report.report_data) ? report.report_data : {};
+    addNested(result, data[dataKey]);
+  });
+  return result;
+};
+
+function DirectIndicatorSection({ title, data }) {
+  const rows = flattenIndicatorRows(data).map((item) => ({
+    key: item.key,
+    cells: [item.label.replace(/\\./g, " / "), item.value],
+  }));
+  return (
+    <div className="space-y-2">
+      <h4 className="text-sm font-bold text-slate-800">{title}</h4>
+      <DataTable
+        headers={["Indicator", "Reported Total"]}
+        rows={rows}
+        emptyText="No saved indicator data in this report."
+      />
+    </div>
+  );
+}
 
 const BHW_INDICATORS = [
   {
@@ -705,6 +783,9 @@ function PostpartumIndicators({ data }) {
 const createCitywideTotals = (selectedReports) => {
   const bns = {};
   const bhw = { family_planning: {}, prenatal_checkup: {}, records: {} };
+  const direct = Object.fromEntries(
+    DIRECT_FHSIS_SECTIONS.map(([key]) => [key, {}]),
+  );
   let bnsSources = 0;
   let bhwSources = 0;
   const add = (target, key, value) => {
@@ -718,6 +799,25 @@ const createCitywideTotals = (selectedReports) => {
     const maternal = isObject(data.bhw_maternal_community_indicators)
       ? data.bhw_maternal_community_indicators
       : {};
+    for (const [sectionKey] of DIRECT_FHSIS_SECTIONS) {
+      const sectionData = data[sectionKey];
+      const merge = (target, source) => {
+        if (!isObject(source)) return;
+        Object.entries(source).forEach(([key, value]) => {
+          if (["source_counts", "limitations"].includes(key)) return;
+          if (typeof value === "number" && Number.isFinite(value)) {
+            target[key] =
+              (typeof target[key] === "number" ? target[key] : 0) + value;
+          } else if (isObject(value)) {
+            if (!isObject(target[key])) target[key] = {};
+            merge(target[key], value);
+          } else if (value === null && target[key] === undefined) {
+            target[key] = null;
+          }
+        });
+      };
+      merge(direct[sectionKey], sectionData);
+    }
     for (const { key } of BNS_AGE_GROUPS) {
       if (!bns[key]) bns[key] = {};
       for (const field of [
@@ -783,7 +883,7 @@ const createCitywideTotals = (selectedReports) => {
     );
   }
   bhw.maternal_postpartum_indicators = aggregatePostpartum(selectedReports);
-  return { bns, bhw, bnsSources, bhwSources };
+  return { bns, bhw, ...direct, bnsSources, bhwSources };
 };
 
 const csvEscape = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
@@ -862,6 +962,14 @@ const downloadCitywideCsv = (month, year, selectedReports, districtById) => {
       addRow(`Prenatal / ${name}`, totals.bhw.prenatal_checkup[field] || 0);
     for (const [field, name] of BHW_RECORDS)
       addRow(`Other Records / ${name}`, totals.bhw.records[field] || 0);
+    for (const [sectionKey, sectionTitle] of DIRECT_FHSIS_SECTIONS) {
+      flattenIndicatorRows(totals[sectionKey]).forEach((item) =>
+        addRow(
+          `${sectionTitle} / ${item.label.replace(/\\./g, " / ")}`,
+          item.value,
+        ),
+      );
+    }
   }
   const content =
     "\uFEFF" + rows.map((row) => row.map(csvEscape).join(",")).join("\r\n");
@@ -1094,6 +1202,17 @@ function ReportDocument({
           <PostpartumIndicators data={bhwData} />
         </ReportSection>
 
+        {DIRECT_FHSIS_SECTIONS.map(([key, title], index) => (
+          <ReportSection
+            key={key}
+            number={`VII-${index + 1}`}
+            title={title}
+            description="Indicators saved in the submitted Midwife/Nurse report snapshot."
+          >
+            <DirectIndicatorSection title={title} data={data[key]} />
+          </ReportSection>
+        ))}
+
         <ReportSection
           number="IV"
           title="Family Planning"
@@ -1166,9 +1285,11 @@ function ReportDocument({
 
         <p className="text-xs leading-5 text-slate-500">
           Historical figures are preserved from the saved report, regardless of
-          subsequent archiving or account retirement. System-generated
-          consolidated report. Please verify the figures and required official
-          form fields before official submission.
+          subsequent archiving or account retirement. Sections B1, B2–B3, C and
+          D are displayed from the direct-data indicator snapshots submitted by
+          the Midwife/Nurse. System-generated consolidated report. Please verify
+          the figures and required official form fields before official
+          submission.
         </p>
       </div>
     </div>
@@ -1241,6 +1362,20 @@ function ReportModal({
           : {},
         bhwTotals: isObject(data.bhw_maternal_community_indicators)
           ? data.bhw_maternal_community_indicators
+          : {},
+        maternalTotals: isObject(data.maternal_anc_indicators)
+          ? data.maternal_anc_indicators
+          : {},
+        maternalDeliveryTotals: isObject(
+          data.maternal_delivery_postpartum_indicators,
+        )
+          ? data.maternal_delivery_postpartum_indicators
+          : {},
+        childCareTotals: isObject(data.child_care_service_indicators)
+          ? data.child_care_service_indicators
+          : {},
+        oralHealthTotals: isObject(data.oral_health_service_indicators)
+          ? data.oral_health_service_indicators
           : {},
         bnsCount: Number(bnsCount) || 0,
         bhwCount: Number(bhwCount) || 0,
@@ -1703,12 +1838,33 @@ export default function ChoFhsisReports() {
     setMonthlyPdfLoading(true);
     setMonthlyPdfError("");
     try {
-      await downloadChoMonthlyFhsisPdf({
+      // Use the same FHSIS PDF generator used by Midwife and Nurse.
+      // The shared generator receives the already-approved citywide totals.
+      await downloadMidwifeNurseFhsisPdf({
         month: Number(monthlyMonth),
         year: Number(monthlyYear),
-        cityTotals,
-        districtRows: monthlyDistrictRows,
-        districtCount: districts.length,
+        districtName: "Citywide Consolidated Report",
+        midwifeName: "City Health Office",
+        nurseName: "CHO",
+        bnsTotals: isObject(cityTotals.bns) ? cityTotals.bns : {},
+        bhwTotals: isObject(cityTotals.bhw) ? cityTotals.bhw : {},
+        maternalTotals: isObject(cityTotals.maternal_anc_indicators)
+          ? cityTotals.maternal_anc_indicators
+          : {},
+        maternalDeliveryTotals: isObject(
+          cityTotals.maternal_delivery_postpartum_indicators,
+        )
+          ? cityTotals.maternal_delivery_postpartum_indicators
+          : {},
+        childCareTotals: isObject(cityTotals.child_care_service_indicators)
+          ? cityTotals.child_care_service_indicators
+          : {},
+        oralHealthTotals: isObject(cityTotals.oral_health_service_indicators)
+          ? cityTotals.oral_health_service_indicators
+          : {},
+        bnsCount: Number(cityTotals.bnsSources) || 0,
+        bhwCount: Number(cityTotals.bhwSources) || 0,
+        reportLabel: "CHO-approved citywide consolidation",
       });
     } catch (err) {
       console.error("Citywide PDF generation failed:", err);
@@ -1968,6 +2124,13 @@ export default function ChoFhsisReports() {
                     Combined citywide indicators
                   </h3>
                   <BnsChildIndicators data={cityTotals.bns} />
+                  {DIRECT_FHSIS_SECTIONS.map(([key, title]) => (
+                    <DirectIndicatorSection
+                      key={key}
+                      title={title}
+                      data={cityTotals[key]}
+                    />
+                  ))}
                   <ObjectIndicators
                     data={cityTotals.bhw}
                     sections={BHW_INDICATORS}

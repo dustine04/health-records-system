@@ -78,6 +78,43 @@ async function allRows(makeQuery) {
     if (!data || data.length < 500) return rows;
   }
 }
+const PAGE_SIZE = 8;
+
+function Pagination({ page, total, onPageChange, label }) {
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const start = total ? (page - 1) * PAGE_SIZE + 1 : 0;
+  const end = Math.min(page * PAGE_SIZE, total);
+  if (total <= PAGE_SIZE) return null;
+  return (
+    <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <p className="text-xs text-gray-500">
+        Showing {start}–{end} of {total} {label}
+      </p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onPageChange((p) => Math.max(1, p - 1))}
+          disabled={page <= 1}
+          className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <span className="min-w-[90px] text-center text-xs font-medium text-gray-600">
+          Page {page} of {pageCount}
+        </span>
+        <button
+          type="button"
+          onClick={() => onPageChange((p) => Math.min(pageCount, p + 1))}
+          disabled={page >= pageCount}
+          className="rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function BnsHousehold() {
   const [user] = useState(getUser);
   const userId = user?.role === "bns" ? String(user.id ?? "") : "";
@@ -91,6 +128,8 @@ function BnsHousehold() {
   const [syncError, setSyncError] = useState("");
   const [legacyPending, setLegacyPending] = useState(0);
   const [search, setSearch] = useState("");
+  const [householdPage, setHouseholdPage] = useState(1);
+  const [residentPage, setResidentPage] = useState(1);
   const [selectedId, setSelectedId] = useState(null);
   const busy = useRef(false);
   const loadData = useCallback(
@@ -203,8 +242,14 @@ function BnsHousehold() {
   const showDetailsModal = Boolean(selectedHousehold);
   const residents = snapshot.residents[selectedId] || [];
   const residentsLoading = false;
-  const viewHousehold = (h) => setSelectedId(String(h.id));
-  const closeDetails = () => setSelectedId(null);
+  const viewHousehold = (h) => {
+    setResidentPage(1);
+    setSelectedId(String(h.id));
+  };
+  const closeDetails = () => {
+    setSelectedId(null);
+    setResidentPage(1);
+  };
   const filteredHouseholds = households.filter((h) =>
     [h.household_code, h.household_head, h.local_areas?.name].some((v) =>
       String(v || "")
@@ -212,6 +257,28 @@ function BnsHousehold() {
         .includes(search.toLowerCase()),
     ),
   );
+  const householdPageCount = Math.max(
+    1,
+    Math.ceil(filteredHouseholds.length / PAGE_SIZE),
+  );
+  const pagedHouseholds = filteredHouseholds.slice(
+    (householdPage - 1) * PAGE_SIZE,
+    householdPage * PAGE_SIZE,
+  );
+  const residentPageCount = Math.max(
+    1,
+    Math.ceil(residents.length / PAGE_SIZE),
+  );
+  const pagedResidents = residents.slice(
+    (residentPage - 1) * PAGE_SIZE,
+    residentPage * PAGE_SIZE,
+  );
+  useEffect(() => {
+    setHouseholdPage((page) => Math.min(page, householdPageCount));
+  }, [householdPageCount]);
+  useEffect(() => {
+    setResidentPage((page) => Math.min(page, residentPageCount));
+  }, [residentPageCount, selectedId]);
   if (!userId)
     return (
       <DashboardLayout>
@@ -316,7 +383,10 @@ function BnsHousehold() {
             type="text"
             placeholder="Search household code, household head, or Purok/Sitio..."
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setHouseholdPage(1);
+            }}
             className={`${inputClass} py-3 pl-10`}
           />
         </div>
@@ -371,7 +441,7 @@ function BnsHousehold() {
                     </td>
                   </tr>
                 ) : (
-                  filteredHouseholds.map((household) => (
+                  pagedHouseholds.map((household) => (
                     <tr
                       key={household.id}
                       className="border-b last:border-0 hover:bg-gray-50"
@@ -423,6 +493,12 @@ function BnsHousehold() {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={householdPage}
+            total={filteredHouseholds.length}
+            onPageChange={setHouseholdPage}
+            label="households"
+          />
         </div>
 
         {showDetailsModal && selectedHousehold && (
@@ -564,7 +640,7 @@ function BnsHousehold() {
                             </td>
                           </tr>
                         ) : (
-                          residents.map((resident) => (
+                          pagedResidents.map((resident) => (
                             <tr
                               key={resident.id}
                               className="border-b last:border-0 hover:bg-gray-50"
@@ -618,6 +694,12 @@ function BnsHousehold() {
                       </tbody>
                     </table>
                   </div>
+                  <Pagination
+                    page={residentPage}
+                    total={residents.length}
+                    onPageChange={setResidentPage}
+                    label="members"
+                  />
                 </div>
               </div>
 

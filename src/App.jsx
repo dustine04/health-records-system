@@ -34,6 +34,7 @@ import ChildRegistration from "./pages/bns/ChildRegistration";
 import ChoFhsisReports from "./pages/admin/ChoFhsisReports";
 import BhwPregnantWomen from "./pages/bhw/BhwPregnantWomen";
 import BhwPregnantMonitoring from "./pages/bhw/BhwPregnantMonitoring";
+import BhwCommunityHealthActivities from "./pages/bhw/BhwCommunityHealthActivities";
 import BhwMonthlyReport from "./pages/bhw/BhwMonthlyReport";
 
 import MidwifeNurseFhsisReport from "./pages/midwife/MidwifeNurseFhsisReport";
@@ -41,6 +42,7 @@ import Profile from "./pages/Profile";
 import PregnancyMonitoring from "./pages/midwife/PregnancyMonitoring";
 import MidwifeChildMonitoring from "./pages/midwife/MidwifeChildMonitoring";
 import MidwifeOralHealthMonitoring from "./pages/midwife/midwifeOralHealthMonitoring";
+import MidwifeFamilyPlanning from "./pages/midwife/midwifeFamilyPlanning";
 import ForgotPassword from "./pages/ForgotPassword";
 function App() {
   return (
@@ -283,6 +285,15 @@ function App() {
         />
 
         <Route
+          path="/dashboard/midwife/family-planning"
+          element={
+            <ProtectedRoute allowedRoles={["midwife"]}>
+              <MidwifeFamilyPlanning />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
           path="/dashboard/midwife/monthly-reports"
           element={
             <ProtectedRoute allowedRoles={["midwife"]}>
@@ -411,6 +422,15 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={["bhw"]}>
               <BhwPregnantWomen />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/dashboard/bhw/community-health-activities"
+          element={
+            <ProtectedRoute allowedRoles={["bhw"]}>
+              <BhwCommunityHealthActivities />
             </ProtectedRoute>
           }
         />

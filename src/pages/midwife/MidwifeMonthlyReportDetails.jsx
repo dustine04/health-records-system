@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  ClipboardList,
   Clock3,
   Download,
   FileCheck2,
@@ -286,11 +287,26 @@ function PregnantWomanCard({ woman, index, report }) {
                   label="Family Record No."
                   value={pregnancy.family_record_no || woman?.family_record_no}
                 />
-
+                <InfoItem
+                  icon={UserRound}
+                  label="Age"
+                  value={
+                    woman?.age !== undefined &&
+                    woman?.age !== null &&
+                    woman?.age !== "-"
+                      ? `${woman.age} years old`
+                      : "—"
+                  }
+                />
                 <InfoItem
                   icon={Home}
                   label="Household Code"
                   value={woman?.household_code}
+                />
+                <InfoItem
+                  icon={UserRound}
+                  label="Household Head"
+                  value={woman?.household_head}
                 />
 
                 <InfoItem
@@ -339,13 +355,44 @@ function PregnantWomanCard({ woman, index, report }) {
                 />
 
                 <InfoItem
+                  icon={CalendarDays}
+                  label="Gravida"
+                  value={pregnancy.gravida}
+                />
+                <InfoItem
+                  icon={CalendarDays}
+                  label="Para"
+                  value={pregnancy.para}
+                />
+                <InfoItem
+                  icon={UserRound}
+                  label="Civil Status"
+                  value={pregnancy.civil_status}
+                />
+                <InfoItem
+                  icon={UserRound}
+                  label="Husband / Partner"
+                  value={pregnancy.husband_name}
+                />
+                <InfoItem
+                  icon={HeartPulse}
+                  label="Blood Type"
+                  value={pregnancy.blood_type}
+                />
+                <InfoItem
+                  icon={ClipboardList}
+                  label="PhilHealth No."
+                  value={pregnancy.philhealth_no}
+                />
+                <InfoItem
+                  icon={Home}
+                  label="Facility"
+                  value={pregnancy.facility_name}
+                />
+                <InfoItem
                   icon={ClipboardCheck}
                   label="MC Book No."
-                  value={
-                    woman?.mc_book
-                      ? "Recorded"
-                      : pregnancy.mc_book_number || woman?.mc_book
-                  }
+                  value={pregnancy.mc_book_number || "—"}
                 />
               </div>
             </section>
@@ -388,7 +435,7 @@ function PregnantWomanCard({ woman, index, report }) {
                   </p>
 
                   <p className="mt-1 text-sm font-bold text-green-800">
-                    {woman?.birth_plan ? "Recorded" : "Not specified"}
+                    {woman?.birth_plan ? "Accomplished" : "Not recorded"}
                   </p>
                 </div>
 
@@ -405,6 +452,26 @@ function PregnantWomanCard({ woman, index, report }) {
                   </p>
                 </div>
               </div>
+              {Array.isArray(ancVisits) &&
+                ancVisits.some((visit) =>
+                  String(visit?.birth_plan || "").trim(),
+                ) && (
+                  <div className="mt-3 rounded-lg border border-green-200 bg-green-50 p-3">
+                    <p className="text-xs font-semibold text-green-800">
+                      Birth Plan Details
+                    </p>
+                    {ancVisits
+                      .filter((visit) => String(visit?.birth_plan || "").trim())
+                      .map((visit, index) => (
+                        <p
+                          key={`birth-plan-${visit.id || index}`}
+                          className="mt-1 whitespace-pre-wrap text-sm text-green-900"
+                        >
+                          {visit.birth_plan}
+                        </p>
+                      ))}
+                  </div>
+                )}
             </section>
 
             {/* =================================================
@@ -1891,6 +1958,178 @@ export default function MidwifeMonthlyReportDetails() {
             description="Newborn tracking and child immunization details submitted by the BHW for this reporting period."
           />
           <NewbornTrackingReview data={newbornTrackingData} />
+        </section>
+
+        {/* ====================================================
+            OTHER BHW REPORT INDICATORS
+        ===================================================== */}
+        <section className="rounded-xl border border-gray-200 bg-white p-5">
+          <SectionTitle
+            icon={ClipboardList}
+            title="Other BHW Report Indicators"
+            description="Additional totals and activities from the submitted BHW report snapshot."
+          />
+          <div className="space-y-5">
+            {reportData.family_planning && (
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-gray-800">
+                  Family Planning
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {["new_acceptors", "dropouts", "current_users"].map(
+                    (group) => (
+                      <div
+                        key={group}
+                        className="rounded-lg border border-gray-200 p-3"
+                      >
+                        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                          {group.replace(/_/g, " ")}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {Object.entries(
+                            reportData.family_planning[group] || {},
+                          ).map(([key, value]) => (
+                            <InfoItem
+                              key={`${group}-${key}`}
+                              label={key.toUpperCase()}
+                              value={value ?? "—"}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ),
+                  )}
+                </div>
+              </div>
+            )}
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-gray-800">
+                Maternal Health Activities & Referrals
+              </h3>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ["pregnant_deworming", "Pregnant women deworming"],
+                  ["postpartum_vitamin_a", "Postpartum Vitamin A"],
+                  ["women_deworming", "Women deworming"],
+                  ["consultation_referrals", "Consultation referrals"],
+                  ["tb_dots_referrals", "TB-DOTS referrals"],
+                ].map(([key, label]) => (
+                  <InfoItem
+                    key={key}
+                    label={label}
+                    value={reportData[key] ?? "—"}
+                  />
+                ))}
+              </div>
+            </div>
+            {reportData.iec && (
+              <div>
+                <h3 className="mb-2 text-sm font-semibold text-gray-800">
+                  IEC Activities
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {Object.entries(reportData.iec).map(([key, value]) => (
+                    <InfoItem
+                      key={key}
+                      label={key.replace(/_/g, " ")}
+                      value={value ?? "—"}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+            {reportData.agencies_coordinated && (
+              <InfoItem
+                label="Agencies Coordinated"
+                value={reportData.agencies_coordinated}
+              />
+            )}
+            {/* ==================================================
+                MATERNAL / RELATED DEATHS
+            ================================================== */}
+            <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+              <div className="flex items-start gap-3 border-b border-gray-200 px-4 py-3">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50">
+                  <AlertCircle className="h-4 w-4 text-blue-600" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-gray-800">
+                    Maternal / Related Deaths
+                  </h3>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    Verified death records linked to residents in the BHW's
+                    active assigned areas and recorded within the selected
+                    reporting month.
+                  </p>
+                </div>
+              </div>
+
+              {Array.isArray(reportData.deaths) &&
+              reportData.deaths.length > 0 ? (
+                <div className="space-y-3 p-4">
+                  {reportData.deaths.map((death, index) => {
+                    const details = Object.entries(death || {}).filter(
+                      ([key, value]) =>
+                        value !== null &&
+                        value !== undefined &&
+                        value !== "" &&
+                        !["id", "resident_id", "household_id"].includes(key),
+                    );
+
+                    return (
+                      <article
+                        key={death?.id || `death-${index}`}
+                        className="rounded-lg border border-gray-200 bg-gray-50 p-4"
+                      >
+                        <div className="mb-3 flex items-center justify-between gap-2">
+                          <p className="text-sm font-semibold text-gray-800">
+                            Death Record {index + 1}
+                          </p>
+                          <span className="rounded-full bg-green-50 px-2.5 py-1 text-xs font-medium text-green-700">
+                            Verified
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {details.map(([key, value]) => (
+                            <InfoItem
+                              key={`${death?.id || index}-${key}`}
+                              label={key
+                                .replace(/_/g, " ")
+                                .replace(/\b\w/g, (letter) =>
+                                  letter.toUpperCase(),
+                                )}
+                              value={
+                                typeof value === "object"
+                                  ? JSON.stringify(value)
+                                  : String(value)
+                              }
+                            />
+                          ))}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-4">
+                  <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50/70 px-4 py-5 text-center">
+                    <p className="text-sm font-semibold text-gray-800">
+                      No verified deaths for this reporting month
+                    </p>
+                    <p className="mt-1 text-xs leading-5 text-gray-500">
+                      Check that the record is marked Verified, its date of
+                      death falls within the selected month, and its resident
+                      belongs to one of your active assigned areas.
+                    </p>
+                  </div>
+                  <p className="mt-3 text-xs text-gray-500">
+                    Pending and rejected records are excluded from this report.
+                    Fetal outcomes are not counted as resident deaths.
+                  </p>
+                </div>
+              )}
+            </section>
+          </div>
         </section>
 
         {/* ====================================================

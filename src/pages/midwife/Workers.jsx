@@ -40,6 +40,22 @@ function getCurrentUser() {
   }
 }
 
+function getAssignedBarangayIds(user) {
+  const ids = [
+    ...(Array.isArray(user?.barangay_ids) ? user.barangay_ids : []),
+    ...(Array.isArray(user?.assigned_barangays)
+      ? user.assigned_barangays.map((item) => item?.id)
+      : []),
+  ];
+
+  // Backward compatibility with sessions created before multi-barangay login.
+  if (ids.length === 0 && user?.barangay_id != null) {
+    ids.push(user.barangay_id);
+  }
+
+  return [...new Set(ids.filter((id) => id != null).map(String))];
+}
+
 // Old snapshots without retirement status must be refreshed online.
 const visibleWorker = (worker) => worker?.is_retired === false;
 
@@ -86,10 +102,15 @@ function Workers() {
 
   const [updatingWorkerId, setUpdatingWorkerId] = useState(null);
 
+  // A Midwife manages BNS/BHW workers in all active barangays assigned
+  // to her within the selected district.
+  const assignedBarangayIds = getAssignedBarangayIds(currentUser);
+  const assignedBarangaySet = new Set(assignedBarangayIds);
   const validUser =
     currentUser?.id &&
     currentUser?.role === "midwife" &&
-    currentUser?.district_id;
+    currentUser?.district_id &&
+    assignedBarangayIds.length > 0;
 
   const assignmentDraftKey = (workerId) =>
     `mchms:midwife:area-draft:${currentUser?.id}:${currentUser?.district_id}:${workerId}`;
@@ -188,11 +209,18 @@ function Workers() {
   const fetchWorkers = useCallback(async () => {
     const user = getCurrentUser();
 
-    if (!user?.id || user.role !== "midwife" || !user.district_id) {
+    if (
+      !user?.id ||
+      user.role !== "midwife" ||
+      !user.district_id ||
+      getAssignedBarangayIds(user).length === 0
+    ) {
       setWorkers([]);
       setBarangays([]);
       setLoading(false);
-      setNotice("A Midwife account with an assigned district is required.");
+      setNotice(
+        "A Midwife account with an assigned district and at least one barangay is required. Please sign in again after the multi-barangay login update.",
+      );
       return;
     }
 
@@ -204,10 +232,22 @@ function Workers() {
       cached = await getWorkersSnapshot(user);
 
       if (cached) {
-        setWorkers((cached.workers || []).filter(visibleWorker));
-        setBarangays(cached.barangays || []);
+        // Offline snapshots are filtered against every currently assigned barangay.
+        const cachedBarangaySet = new Set(getAssignedBarangayIds(user));
+        setWorkers(
+          (cached.workers || []).filter(
+            (worker) =>
+              visibleWorker(worker) &&
+              cachedBarangaySet.has(String(worker.barangay_id)),
+          ),
+        );
+        setBarangays(
+          (cached.barangays || []).filter((barangay) =>
+            cachedBarangaySet.has(String(barangay.id)),
+          ),
+        );
         setNotice(
-          `Showing verified-at-last-refresh cached directory from ${new Date(
+          `Showing the verified-at-last-refresh cached directory for your assigned barangays from ${new Date(
             cached.cachedAt,
           ).toLocaleString()}.`,
         );
@@ -222,52 +262,103 @@ function Workers() {
         return;
       }
 
-      const { data: districtBarangays, error: barangayError } = await supabase
+      // Verify every assigned barangay belongs to the Midwife's district.
+      const requestedBarangayIds = getAssignedBarangayIds(user);
+      const { data: allowedBarangays, error: barangayError } = await supabase
         .from("barangays")
         .select("id, name, district_id")
+        .in("id", requestedBarangayIds)
         .eq("district_id", user.district_id)
-        .order("name");
+        .order("name", { ascending: true });
 
       if (barangayError) throw barangayError;
-
-      const allowedBarangays = districtBarangays || [];
-      const barangayIds = allowedBarangays.map((b) => b.id);
-
-      let workerData = [];
-
-      if (barangayIds.length > 0) {
-        const { data, error } = await supabase
-          .from("users")
-          .select(
-            `
-            id,
-            first_name,
-            middle_name,
-            last_name,
-            email,
-            username,
-            role,
-            district_id,
-            barangay_id,
-            is_active,
-            is_retired,
-            created_at,
-            barangays (
-              id,
-              name,
-              district_id
-            )
-          `,
-          )
-          .in("role", ["bns", "bhw"])
-          .eq("is_retired", false)
-          .in("barangay_id", barangayIds)
-          .order("created_at", { ascending: false });
-
-        if (error) throw error;
-
-        workerData = (data || []).filter(visibleWorker);
+      const verifiedBarangayIds = new Set(
+        (allowedBarangays || []).map((barangay) => String(barangay.id)),
+      );
+      if (
+        !allowedBarangays?.length ||
+        requestedBarangayIds.some((id) => !verifiedBarangayIds.has(id))
+      ) {
+        throw new Error(
+          "One or more assigned barangays could not be verified in your district. Sign in again or contact the CHO.",
+        );
       }
+      const allowedBarangaySet = new Set(
+        allowedBarangays.map((barangay) => String(barangay.id)),
+      );
+
+      // Do not embed barangays from users here. The schema may contain
+      // multiple FK relationships between users and barangays, which makes
+      // PostgREST's relationship resolver ambiguous. Fetch the two tables
+      // separately and join them by the explicit users.barangay_id value.
+      const { data: rawWorkers, error: workersError } = await supabase
+        .from("users")
+        .select(
+          `
+          id,
+          first_name,
+          middle_name,
+          last_name,
+          email,
+          username,
+          role,
+          district_id,
+          barangay_id,
+          is_active,
+          is_retired,
+          created_at
+        `,
+        )
+        .in("role", ["bns", "bhw"])
+        .eq("is_retired", false)
+        .eq("district_id", user.district_id)
+        .in("barangay_id", requestedBarangayIds)
+        .order("created_at", { ascending: false });
+
+      if (workersError) throw workersError;
+
+      const workerRows = (rawWorkers || []).filter(
+        (worker) =>
+          visibleWorker(worker) &&
+          allowedBarangaySet.has(String(worker.barangay_id)) &&
+          String(worker.district_id) === String(user.district_id),
+      );
+
+      const workerBarangayIds = [
+        ...new Set(workerRows.map((worker) => String(worker.barangay_id))),
+      ];
+
+      let workerBarangays = [];
+      if (workerBarangayIds.length) {
+        const { data: workerBarangayRows, error: workerBarangayError } =
+          await supabase
+            .from("barangays")
+            .select("id, name, district_id")
+            .in("id", workerBarangayIds)
+            .eq("district_id", user.district_id);
+
+        if (workerBarangayError) throw workerBarangayError;
+        workerBarangays = workerBarangayRows || [];
+      }
+
+      const workerBarangayById = new Map(
+        workerBarangays.map((barangay) => [String(barangay.id), barangay]),
+      );
+
+      const workerData = workerRows.map((worker) => ({
+        ...worker,
+        barangays: workerBarangayById.get(String(worker.barangay_id)) || null,
+      }));
+
+      console.info(
+        "[BNS/BHW Directory] Loaded workers without relationship embeds:",
+        {
+          workerCount: workerData.length,
+          barangayCount: workerBarangays.length,
+          workerIds: workerData.map((worker) => worker.id),
+          workerBarangayIds,
+        },
+      );
 
       setWorkers(workerData);
       setBarangays(allowedBarangays);
@@ -299,7 +390,12 @@ function Workers() {
   const syncNow = useCallback(async () => {
     const user = getCurrentUser();
 
-    if (!user?.id || user.role !== "midwife" || !user.district_id) {
+    if (
+      !user?.id ||
+      user.role !== "midwife" ||
+      !user.district_id ||
+      getAssignedBarangayIds(user).length === 0
+    ) {
       return;
     }
 
@@ -315,18 +411,27 @@ function Workers() {
       const queued = await pendingWorkerActions(user);
       const ids = [...new Set(queued.map((item) => item.workerId))];
       if (ids.length) {
+        const assignedIds = new Set(getAssignedBarangayIds(user));
         const { data, error } = await supabase
           .from("users")
-          .select("id, is_retired")
+          .select("id, role, barangay_id, district_id, is_retired")
           .in("id", ids);
         if (error) throw error;
         const allowed = new Set(
-          (data || []).filter(visibleWorker).map((w) => String(w.id)),
+          (data || [])
+            .filter(
+              (worker) =>
+                visibleWorker(worker) &&
+                ["bns", "bhw"].includes(worker.role) &&
+                String(worker.district_id) === String(user.district_id) &&
+                assignedIds.has(String(worker.barangay_id)),
+            )
+            .map((worker) => String(worker.id)),
         );
         if (ids.some((id) => !allowed.has(String(id)))) {
           await fetchWorkers();
           throw new Error(
-            "A queued action targets a retired, removed or unavailable worker. Contact IT to reconcile pending changes",
+            "A queued action targets a worker outside your assigned barangays, or a retired, removed, or unavailable worker. Contact IT to reconcile pending changes.",
           );
         }
       }
@@ -341,6 +446,13 @@ function Workers() {
           : "Synchronization complete. No pending changes.",
       );
     } catch (error) {
+      console.error("[BNS/BHW Directory] Worker synchronization failed:", {
+        message: error?.message,
+        code: error?.code,
+        details: error?.details,
+        hint: error?.hint,
+        stack: error?.stack,
+      });
       await updatePending();
 
       setNotice(
@@ -385,11 +497,13 @@ function Workers() {
       return;
 
     const allowed = barangays.some(
-      (b) => String(b.id) === String(worker.barangay_id),
+      (b) =>
+        String(b.id) === String(worker.barangay_id) &&
+        assignedBarangaySet.has(String(b.id)),
     );
 
     if (!allowed || !["bns", "bhw"].includes(worker.role)) {
-      alert("You can only manage BNS/BHW workers in your district.");
+      alert("You can only manage BNS/BHW workers in your assigned barangays.");
       return;
     }
 
@@ -451,7 +565,7 @@ function Workers() {
     }
 
     if (!barangays.some((b) => String(b.id) === String(worker.barangay_id))) {
-      alert("This worker is outside your district.");
+      alert("This worker is outside your assigned barangays.");
       return;
     }
 
@@ -698,7 +812,8 @@ function Workers() {
     return (
       <DashboardLayout>
         <div className="rounded-xl bg-white p-8 text-red-600">
-          Please sign in with a Midwife account assigned to a district.
+          Please sign in with a Midwife account assigned to a district and at
+          least one barangay.
         </div>
       </DashboardLayout>
     );
@@ -715,12 +830,18 @@ function Workers() {
             </h2>
 
             <p className="mt-1 text-gray-500">
-              Manage workers and Purok/Sitio assignments in your district.
-              Retired accounts are excluded.
+              Manage BNS/BHW workers and Purok/Sitio assignments across your
+              assigned barangays. Retired accounts are excluded.
             </p>
 
             <p className="mt-1 text-sm text-blue-700">
               District ID: {currentUser.district_id}
+            </p>
+            <p className="mt-1 text-sm text-blue-700">
+              Assigned Barangays:{" "}
+              {barangays.length
+                ? barangays.map((barangay) => barangay.name).join(", ")
+                : "Loading assigned barangays..."}
             </p>
           </div>
 

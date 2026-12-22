@@ -171,6 +171,21 @@ function getMonthRange(month, year) {
   };
 }
 
+async function fetchAllSupabaseRows(queryFactory, pageSize = 1000) {
+  const rows = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await queryFactory().range(
+      from,
+      from + pageSize - 1,
+    );
+    if (error) throw error;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return rows;
+}
+
 function isDateInRange(dateValue, start, end) {
   if (!dateValue) return false;
 
@@ -318,6 +333,7 @@ function mergeReport(existing, generated) {
       ...(existingReport.deliveries || {}),
       total: 0,
       at_health_facility: 0,
+      with_pnv4: null,
       with_completed_4_hv: 0,
       home_delivery: 0,
       ...(generated.deliveries || {}),
@@ -330,15 +346,22 @@ function mergeReport(existing, generated) {
 
     family_planning: {
       ...clone(EMPTY_REPORT.family_planning),
-      ...(existingReport.family_planning || {}),
+      ...(generated.family_planning || {}),
     },
+
+    pregnant_deworming: generated.pregnant_deworming ?? 0,
+    postpartum_vitamin_a: generated.postpartum_vitamin_a ?? 0,
+    women_deworming: generated.women_deworming ?? null,
+    consultation_referrals: generated.consultation_referrals ?? 0,
+    tb_dots_referrals: generated.tb_dots_referrals ?? null,
 
     iec: {
       ...EMPTY_REPORT.iec,
-      ...(existingReport.iec || {}),
+      ...(generated.iec || {}),
     },
 
-    deaths: existingReport.deaths || [],
+    agencies_coordinated: generated.agencies_coordinated ?? null,
+    deaths: generated.deaths || [],
   };
 }
 
@@ -372,21 +395,16 @@ function SectionCard({ title, icon: Icon, children, description }) {
   );
 }
 
-function NumberInput({ label, value, onChange, disabled = false }) {
+function MetricValue({ label, value, note }) {
   return (
-    <div>
-      <label className="mb-1 block text-sm font-medium text-gray-700">
+    <div className="rounded-lg border border-gray-200 bg-white p-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
         {label}
-      </label>
-
-      <input
-        type="number"
-        min="0"
-        value={value ?? 0}
-        disabled={disabled}
-        onChange={(e) => onChange(Number(e.target.value || 0))}
-        className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
-      />
+      </p>
+      <p className="mt-2 text-2xl font-semibold tabular-nums text-gray-900">
+        {value ?? 0}
+      </p>
+      {note && <p className="mt-1 text-xs text-gray-500">{note}</p>}
     </div>
   );
 }
@@ -1306,6 +1324,27 @@ export default function BhwMonthlyReport() {
       }
       const generatedReport = await generateWithPostpartum();
 
+      console.groupCollapsed(
+        `[BHW Monthly Report][LOAD] ${year}-${String(month).padStart(2, "0")}`,
+      );
+      console.log("BHW user:", { id: user?.id, role: user?.role });
+      console.log(
+        "Saved report:",
+        savedReport
+          ? {
+              id: savedReport.id,
+              status: savedReport.status,
+              locked: isReportLocked(savedReport.status),
+            }
+          : null,
+      );
+      console.log(
+        "Generated mortality rows:",
+        generatedReport?.deaths?.length ?? 0,
+      );
+      console.table(generatedReport?.deaths || []);
+      console.groupEnd();
+
       if (savedReport) {
         setReportId(savedReport.id);
 
@@ -1345,11 +1384,552 @@ export default function BhwMonthlyReport() {
       throw new Error("Postpartum summary unavailable.");
     const automaticReport = await generateAutomaticReport();
     const newbornTracking = await generateNewbornTracking();
+    const supplementary = await generateSupplementaryIndicators();
 
     return {
       ...automaticReport,
+      ...supplementary,
       maternal_postpartum_indicators: data,
       newborn_tracking: newbornTracking,
+    };
+  }
+
+  /*
+   * Generate report indicators from the existing clinical and service tables.
+   * Values are read-only summaries; the report never creates source records.
+   */
+  async function generateSupplementaryIndicators() {
+    const { start, end } = getMonthRange(month, year);
+    const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+    const endDate = `${year}-${String(month).padStart(2, "0")}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+
+    const { data: assignments, error: assignmentError } = await supabase
+      .from("worker_area_assignments")
+      .select("local_area_id")
+      .eq("worker_id", user.id)
+      .eq("is_active", true);
+    if (assignmentError) throw assignmentError;
+
+    const areaIds = [
+      ...new Set(
+        (assignments || []).map((x) => x.local_area_id).filter(Boolean),
+      ),
+    ];
+    console.groupCollapsed("[BHW Mortality Debug] Assigned-area resolution");
+    console.log("BHW user id:", user?.id);
+    console.log("Active assignment rows:", assignments || []);
+    console.log("Resolved local_area_id values:", areaIds);
+    console.log("Selected reporting period:", {
+      month,
+      year,
+      startDate,
+      endDate,
+    });
+    console.groupEnd();
+
+    if (!areaIds.length) {
+      console.error(
+        "[BHW Mortality Debug] No active local_area_id assignments; mortality RPC will not run.",
+      );
+      return {
+        pregnant_deworming: 0,
+        postpartum_vitamin_a: 0,
+        deliveries: { with_pnv4: 0 },
+        women_deworming: null,
+        family_planning: clone(EMPTY_REPORT.family_planning),
+        fp_completed_home_visit: 0,
+        pregnant_to_track_next_month: 0,
+        consultation_referrals: 0,
+        tb_dots_referrals: null,
+        iec: null,
+        agencies_coordinated: null,
+        deaths: [],
+      };
+    }
+
+    const { data: households, error: householdError } = await supabase
+      .from("households")
+      .select("id")
+      .in("local_area_id", areaIds);
+    if (householdError) throw householdError;
+
+    const householdIds = (households || []).map((x) => x.id).filter(Boolean);
+    console.log("[BHW Mortality Debug] Households found:", {
+      count: householdIds.length,
+      sampleIds: householdIds.slice(0, 20),
+    });
+    if (!householdIds.length) {
+      console.error(
+        "[BHW Mortality Debug] No households found for the BHW's assigned areas.",
+      );
+      return {
+        pregnant_deworming: 0,
+        postpartum_vitamin_a: 0,
+        deliveries: { with_pnv4: 0 },
+        women_deworming: null,
+        family_planning: clone(EMPTY_REPORT.family_planning),
+        fp_completed_home_visit: 0,
+        pregnant_to_track_next_month: 0,
+        consultation_referrals: 0,
+        tb_dots_referrals: null,
+        iec: null,
+        agencies_coordinated: null,
+        deaths: [],
+      };
+    }
+
+    // Read every resident in the assigned households. Supabase's default
+    // response limit can otherwise omit residents after the first page,
+    // which in turn hides linked child mortality records.
+    const residentRows = await fetchAllSupabaseRows(() =>
+      supabase
+        .from("residents")
+        .select("id,birth_date,sex")
+        .in("household_id", householdIds)
+        .order("id", { ascending: true }),
+    );
+    const residentIds = residentRows.map((x) => x.id).filter(Boolean);
+    console.log("[BHW Mortality Debug] Residents loaded:", {
+      count: residentIds.length,
+      sample: residentRows.slice(0, 10),
+    });
+    if (!residentIds.length) {
+      console.error(
+        "[BHW Mortality Debug] No residents found in the assigned households.",
+      );
+      return {
+        pregnant_deworming: 0,
+        postpartum_vitamin_a: 0,
+        deliveries: { with_pnv4: 0 },
+        women_deworming: null,
+        family_planning: clone(EMPTY_REPORT.family_planning),
+        fp_completed_home_visit: 0,
+        pregnant_to_track_next_month: 0,
+        consultation_referrals: 0,
+        tb_dots_referrals: null,
+        iec: null,
+        agencies_coordinated: null,
+        deaths: [],
+      };
+    }
+
+    const [
+      { data: pregnancies, error: pregnancyError },
+      { data: fpClients, error: fpError },
+    ] = await Promise.all([
+      supabase
+        .from("pregnant_women")
+        .select("id,resident_id,status,edc,date_of_delivery,is_archived")
+        .in("resident_id", residentIds),
+      supabase
+        .from("family_planning_clients")
+        .select("id,resident_id,client_status")
+        .in("resident_id", residentIds),
+    ]);
+    if (pregnancyError) throw pregnancyError;
+    if (fpError) throw fpError;
+
+    // Fetch all child health records for assigned residents, not just the
+    // first Supabase page. Mortality records may point to these IDs while
+    // resident_id on mortality_records itself is NULL.
+    const childRecords = await fetchAllSupabaseRows(() =>
+      supabase
+        .from("child_health_records")
+        .select("id,resident_id")
+        .in("resident_id", residentIds)
+        .order("id", { ascending: true }),
+    );
+
+    const pregnancyIds = (pregnancies || []).map((x) => x.id).filter(Boolean);
+    const fpClientIds = (fpClients || []).map((x) => x.id).filter(Boolean);
+    const childIds = childRecords.map((x) => x.id).filter(Boolean);
+
+    console.groupCollapsed("[BHW Mortality Debug] Linked clinical record IDs");
+    console.log("Pregnancy rows:", pregnancies || []);
+    console.log("Pregnancy IDs:", pregnancyIds);
+    console.log("Child health record count:", childIds.length);
+    console.log("Child health record sample:", childRecords.slice(0, 30));
+    console.groupEnd();
+
+    // Mortality is recorded and verified by the Midwife. The BHW report
+    // reads the shared verified records through a token-validated RPC because
+    // direct BHW SELECT access to mortality_records is intentionally restricted.
+    const mortalityToken = sessionStorage.getItem("mchms_session_token");
+    if (!mortalityToken) throw new Error("Please sign in again.");
+    const mortalityArgs = {
+      p_token: mortalityToken,
+      p_month: Number(month),
+      p_year: Number(year),
+    };
+    console.groupCollapsed("[BHW Mortality Debug] Calling mortality RPC");
+    console.log("RPC name:", "mchms_bhw_monthly_mortality");
+    console.log("RPC arguments (token hidden):", {
+      p_month: mortalityArgs.p_month,
+      p_year: mortalityArgs.p_year,
+      tokenPresent: Boolean(mortalityToken),
+      tokenLength: mortalityToken?.length || 0,
+    });
+    console.log("Expected assigned-area scope:", {
+      areaCount: areaIds.length,
+      householdCount: householdIds.length,
+      residentCount: residentIds.length,
+      childHealthRecordCount: childIds.length,
+      pregnancyCount: pregnancyIds.length,
+    });
+    console.groupEnd();
+
+    const { data: mortalityData, error: mortalityError } = await supabase.rpc(
+      "mchms_bhw_monthly_mortality",
+      mortalityArgs,
+    );
+    if (mortalityError) {
+      console.error(
+        "[BHW Mortality Debug] RPC returned an error:",
+        mortalityError,
+      );
+      throw mortalityError;
+    }
+
+    // Accept both the original JSON array and an object envelope, so a
+    // diagnostic/compatibility response cannot silently become an empty list.
+    const mortalityRows = Array.isArray(mortalityData)
+      ? mortalityData
+      : Array.isArray(mortalityData?.records)
+        ? mortalityData.records
+        : Array.isArray(mortalityData?.data)
+          ? mortalityData.data
+          : [];
+
+    const mortalityCategorySummary = (mortalityRows || []).reduce(
+      (acc, row) => {
+        const raw = row?.death_category ?? "(null)";
+        const key = String(raw).trim().toLowerCase() || "(blank)";
+        acc[key] = (acc[key] || 0) + 1;
+        return acc;
+      },
+      {},
+    );
+    console.groupCollapsed("[BHW Mortality Debug] RPC response");
+    console.log(
+      "Raw response type:",
+      Array.isArray(mortalityData) ? "array" : typeof mortalityData,
+    );
+    console.log(
+      "Raw response keys:",
+      mortalityData &&
+        !Array.isArray(mortalityData) &&
+        typeof mortalityData === "object"
+        ? Object.keys(mortalityData)
+        : [],
+    );
+    console.log("Raw RPC response:", mortalityData);
+    console.log("Normalized mortality row count:", mortalityRows.length);
+    console.log(
+      "Rows grouped by exact death_category:",
+      mortalityCategorySummary,
+    );
+    console.table(mortalityRows);
+    console.groupEnd();
+
+    if (!Array.isArray(mortalityData) && mortalityRows.length === 0) {
+      console.warn(
+        "[BHW Mortality Debug] RPC response was not an array or recognized records/data envelope. Check the SQL function return shape.",
+        mortalityData,
+      );
+    }
+
+    const { data: fpHomeVisitRows, error: fpHomeVisitError } =
+      fpClientIds.length
+        ? await supabase
+            .from("family_planning_visits")
+            .select("id,family_planning_client_id,visit_date,visit_location")
+            .in("family_planning_client_id", fpClientIds)
+            .eq("visit_location", "home")
+            .gte("visit_date", startDate)
+            .lte("visit_date", endDate)
+        : { data: [], error: null };
+    if (fpHomeVisitError) throw fpHomeVisitError;
+
+    const fpCompletedHomeVisit = new Set(
+      (fpHomeVisitRows || [])
+        .map((row) => Number(row.family_planning_client_id))
+        .filter(Number.isFinite),
+    ).size;
+
+    const nextMonthStart = new Date(Number(year), Number(month), 1);
+    nextMonthStart.setHours(0, 0, 0, 0);
+    const nextMonthStartISO = `${nextMonthStart.getFullYear()}-${String(nextMonthStart.getMonth() + 1).padStart(2, "0")}-01`;
+    const excludedPregnancyStatuses = [
+      "delivered",
+      "completed",
+      "closed",
+      "inactive",
+      "miscarriage",
+      "aborted",
+      "transferred",
+      "deceased",
+    ];
+    const pregnantToTrackNextMonth = new Set(
+      (pregnancies || [])
+        .filter((pregnancy) => {
+          const status = String(pregnancy.status || "active")
+            .toLowerCase()
+            .replaceAll(" ", "_");
+          const edc = pregnancy.edc;
+          const deliveryDate = pregnancy.date_of_delivery;
+          return (
+            !pregnancy.is_archived &&
+            !excludedPregnancyStatuses.includes(status) &&
+            Boolean(edc) &&
+            edc >= nextMonthStartISO &&
+            (!deliveryDate || deliveryDate >= nextMonthStartISO)
+          );
+        })
+        .map((pregnancy) => Number(pregnancy.id))
+        .filter(Number.isFinite),
+    ).size;
+
+    const [
+      maternalResult,
+      postpartumResult,
+      methodResult,
+      sickResult,
+      wraDewormingResult,
+      iecActivityResult,
+      agencyCoordinationResult,
+      tbDotsResult,
+    ] = await Promise.all([
+      pregnancyIds.length
+        ? supabase
+            .from("maternal_assessments")
+            .select("pregnant_woman_id,deworming_given,deworming_date")
+            .in("pregnant_woman_id", pregnancyIds)
+            .gte("deworming_date", startDate)
+            .lte("deworming_date", endDate)
+        : Promise.resolve({ data: [], error: null }),
+      pregnancyIds.length
+        ? supabase
+            .from("postpartum_supplementations")
+            .select(
+              "pregnant_woman_id,vitamin_a_given,vitamin_a_date,pnv4_given,pnv4_date",
+            )
+            .in("pregnant_woman_id", pregnancyIds)
+            .or(
+              `and(vitamin_a_date.gte.${startDate},vitamin_a_date.lte.${endDate}),and(pnv4_given.eq.true,pnv4_date.gte.${startDate},pnv4_date.lte.${endDate})`,
+            )
+        : Promise.resolve({ data: [], error: null }),
+      fpClientIds.length
+        ? supabase
+            .from("family_planning_method_records")
+            .select(
+              "family_planning_client_id,method_code,method_name,acceptance_type,method_start_date,method_end_date,method_status,dropout_date",
+            )
+            .in("family_planning_client_id", fpClientIds)
+        : Promise.resolve({ data: [], error: null }),
+      childIds.length
+        ? supabase
+            .from("child_sick_consultations")
+            .select(
+              "consultation_date,consultation_type,diagnosis,other_diagnosis,referral",
+            )
+            .in("child_health_record_id", childIds)
+            .gte("consultation_date", startDate)
+            .lte("consultation_date", endDate)
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from("wra_deworming_records")
+        .select("id,resident_id,local_area_id,date_given")
+        .in("local_area_id", areaIds)
+        .gte("date_given", startDate)
+        .lte("date_given", endDate),
+      supabase
+        .from("bhw_iec_activities")
+        .select(
+          "id,activity_type,activity_date,participants_count,local_area_id",
+        )
+        .eq("bhw_id", user.id)
+        .in("local_area_id", areaIds)
+        .gte("activity_date", startDate)
+        .lte("activity_date", endDate),
+      supabase
+        .from("bhw_agency_coordination")
+        .select("id,agency_name,coordination_date,local_area_id")
+        .eq("bhw_id", user.id)
+        .in("local_area_id", areaIds)
+        .gte("coordination_date", startDate)
+        .lte("coordination_date", endDate),
+      supabase
+        .from("bhw_tb_dots_referrals")
+        .select("id,resident_id,referral_date,referral_status,local_area_id")
+        .in("local_area_id", areaIds)
+        .gte("referral_date", startDate)
+        .lte("referral_date", endDate),
+    ]);
+    for (const result of [
+      maternalResult,
+      postpartumResult,
+      methodResult,
+      sickResult,
+      wraDewormingResult,
+      iecActivityResult,
+      agencyCoordinationResult,
+      tbDotsResult,
+    ]) {
+      if (result.error) throw result.error;
+    }
+
+    const maternalRows = maternalResult.data || [];
+    const postpartumRows = postpartumResult.data || [];
+    const methodRows = methodResult.data || [];
+    const sickRows = sickResult.data || [];
+    const wraDewormingRows = wraDewormingResult.data || [];
+    const iecActivityRows = iecActivityResult.data || [];
+    const agencyCoordinationRows = agencyCoordinationResult.data || [];
+    const tbDotsRows = tbDotsResult.data || [];
+    const iecCounts = {
+      individual_health_counseling: 0,
+      bench_conference: 0,
+      household_study_group: 0,
+      care_giver_class: 0,
+    };
+    iecActivityRows.forEach((row) => {
+      if (Object.prototype.hasOwnProperty.call(iecCounts, row.activity_type)) {
+        iecCounts[row.activity_type] += 1;
+      }
+    });
+    const agencyNames = [
+      ...new Set(
+        agencyCoordinationRows
+          .map((row) => String(row.agency_name || "").trim())
+          .filter(Boolean),
+      ),
+    ];
+    const residentsById = new Map(residentRows.map((x) => [Number(x.id), x]));
+    const clientsById = new Map(
+      (fpClients || []).map((x) => [Number(x.id), x]),
+    );
+    const familyPlanning = clone(EMPTY_REPORT.family_planning);
+    const referenceDate = new Date(year, month, 0);
+
+    const classifyMethod = (row) => {
+      const method =
+        `${row.method_code || ""} ${row.method_name || ""}`.toLowerCase();
+      if (method.includes("btl") || method.includes("tubal")) return "btl";
+      if (method.includes("nsv") || method.includes("vasectomy")) return "nsv";
+      if (method.includes("coc") || method.includes("combined oral"))
+        return "coc";
+      if (method.includes("pop") || method.includes("progestin-only pill"))
+        return "pop";
+      if (method.includes("iud") || method.includes("intrauterine"))
+        return "iud";
+      if (method.includes("dmpa") || method.includes("inject")) return "dmpa";
+      if (method.includes("lam") || method.includes("lactational"))
+        return "lam";
+      if (method.includes("condom")) return "condom";
+      if (method.includes("implant")) return "implant";
+      return null;
+    };
+
+    const inMonth = (value) => isDateInRange(value, start, end);
+    const seen = new Set();
+    methodRows.forEach((row) => {
+      const client = clientsById.get(Number(row.family_planning_client_id));
+      const resident = residentsById.get(Number(client?.resident_id));
+      if (!client || !resident) return;
+      const age = calculateAge(resident.birth_date, referenceDate);
+      const ageKey =
+        age >= 15 && age <= 19
+          ? "age_15_19"
+          : age >= 20 && age <= 49
+            ? "age_20_49"
+            : null;
+      const methodKey = classifyMethod(row);
+      const startedThisMonth = inMonth(row.method_start_date);
+      const droppedThisMonth =
+        inMonth(row.dropout_date) ||
+        (String(row.method_status || "")
+          .toLowerCase()
+          .includes("drop") &&
+          inMonth(row.method_end_date));
+      const activeAtMonthEnd =
+        row.method_start_date &&
+        row.method_start_date <= endDate &&
+        (!row.method_end_date || row.method_end_date >= endDate) &&
+        !["dropout", "dropped", "discontinued", "transferred"].includes(
+          String(row.method_status || "").toLowerCase(),
+        );
+      const acceptor =
+        startedThisMonth ||
+        (String(row.acceptance_type || "")
+          .toLowerCase()
+          .includes("new") &&
+          startedThisMonth);
+      const bucket = droppedThisMonth
+        ? "dropouts"
+        : acceptor
+          ? "new_acceptors"
+          : activeAtMonthEnd
+            ? "current_users"
+            : null;
+      if (!bucket) return;
+      const uniqueKey = `${bucket}:${row.family_planning_client_id}:${methodKey || "unknown"}`;
+      if (seen.has(uniqueKey)) return;
+      seen.add(uniqueKey);
+      if (ageKey) familyPlanning[bucket][ageKey] += 1;
+      if (methodKey) familyPlanning[bucket][methodKey] += 1;
+    });
+
+    return {
+      // Count unique pregnant women, not assessment rows, to avoid duplicates
+      // when a woman has more than one maternal assessment in the month.
+      pregnant_deworming: new Set(
+        maternalRows
+          .filter(
+            (row) =>
+              row.deworming_given === true &&
+              isDateInRange(row.deworming_date, start, end),
+          )
+          .map((row) => Number(row.pregnant_woman_id))
+          .filter(Number.isFinite),
+      ).size,
+      // Count each postpartum woman once even if multiple supplementation
+      // rows exist in the selected reporting period.
+      postpartum_vitamin_a: new Set(
+        postpartumRows
+          .filter(
+            (row) =>
+              row.vitamin_a_given === true &&
+              isDateInRange(row.vitamin_a_date, start, end),
+          )
+          .map((row) => Number(row.pregnant_woman_id))
+          .filter(Number.isFinite),
+      ).size,
+      deliveries: {
+        // Count distinct mothers with PNV4 explicitly recorded during this reporting month.
+        with_pnv4: new Set(
+          postpartumRows
+            .filter(
+              (x) =>
+                x.pnv4_given === true && isDateInRange(x.pnv4_date, start, end),
+            )
+            .map((x) => Number(x.pregnant_woman_id))
+            .filter(Number.isFinite),
+        ).size,
+      },
+      women_deworming: new Set(
+        wraDewormingRows
+          .map((row) => Number(row.resident_id))
+          .filter(Number.isFinite),
+      ).size,
+      family_planning: familyPlanning,
+      fp_completed_home_visit: fpCompletedHomeVisit,
+      pregnant_to_track_next_month: pregnantToTrackNextMonth,
+      consultation_referrals: sickRows.filter((x) => x.referral === true)
+        .length,
+      tb_dots_referrals: tbDotsRows.length,
+      iec: iecCounts,
+      agencies_coordinated: agencyNames.length ? agencyNames.join(", ") : "0",
+      deaths: mortalityRows, // Verified maternal, child, and other resident deaths in the selected month.
     };
   }
 
@@ -1847,6 +2427,16 @@ export default function BhwMonthlyReport() {
       throw referralError;
     }
 
+    const { data: allDeliveries, error: deliveryError } = await supabase
+      .from("maternal_deliveries")
+      .select("*")
+      .in("pregnant_woman_id", pregnancyIds)
+      .order("delivery_date", { ascending: true });
+
+    if (deliveryError) {
+      throw deliveryError;
+    }
+
     /* -------------------------------------------------------
        8. LOOKUP MAPS
     ------------------------------------------------------- */
@@ -1893,6 +2483,11 @@ export default function BhwMonthlyReport() {
       referralsByPregnancy.get(pregnancyId).push(referral);
     });
 
+    const deliveryByPregnancy = new Map();
+    (allDeliveries || []).forEach((delivery) => {
+      deliveryByPregnancy.set(Number(delivery.pregnant_woman_id), delivery);
+    });
+
     /* -------------------------------------------------------
        9. BUILD PREGNANT WOMEN
     ------------------------------------------------------- */
@@ -1907,7 +2502,9 @@ export default function BhwMonthlyReport() {
     const isCurrentlyOngoing = (p) =>
       !p.is_archived && ongoingStatuses.has(p.status);
     const overlapsMonth = (p) => {
-      const outcomeDate = p.date_of_delivery;
+      const outcomeDate =
+        deliveryByPregnancy.get(Number(p.id))?.delivery_date ||
+        p.date_of_delivery;
       if (outcomeDate) return new Date(`${outcomeDate}T00:00:00`) >= start;
       // Without a dated outcome, do not infer historical carryover for closed cases.
       return isCurrentlyOngoing(p);
@@ -1934,6 +2531,10 @@ export default function BhwMonthlyReport() {
           homeVisitsByPregnancy.get(Number(pregnancy.id)) || [];
 
         const referrals = referralsByPregnancy.get(Number(pregnancy.id)) || [];
+        const deliveryRecord =
+          deliveryByPregnancy.get(Number(pregnancy.id)) || null;
+        const recordedDeliveryDate =
+          deliveryRecord?.delivery_date || pregnancy.date_of_delivery || null;
 
         const monthlyAnc = ancVisits.filter((visit) =>
           isDateInRange(visit.visit_date, start, end),
@@ -1954,7 +2555,7 @@ export default function BhwMonthlyReport() {
           monthlyAnc.length > 0 ||
           monthlyHomeVisits.length > 0 ||
           monthlyReferrals.length > 0 ||
-          isDateInRange(pregnancy.date_of_delivery, start, end);
+          isDateInRange(recordedDeliveryDate, start, end);
         if (!relevant) return null;
 
         // Monitoring indicators use records already stored in Supabase.
@@ -2056,12 +2657,22 @@ export default function BhwMonthlyReport() {
           pregnancy,
 
           pregnancy_outcome: {
-            place_of_delivery: pregnancy.place_of_delivery || null,
-            date_of_delivery: pregnancy.date_of_delivery || null,
-            pregnancy_outcome: pregnancy.pregnancy_outcome || null,
+            place_of_delivery:
+              deliveryRecord?.place_of_delivery ||
+              pregnancy.place_of_delivery ||
+              null,
+            date_of_delivery: recordedDeliveryDate,
+            pregnancy_outcome:
+              deliveryRecord?.pregnancy_outcome ||
+              pregnancy.pregnancy_outcome ||
+              null,
             birth_status: pregnancy.birth_status || null,
-            attended_by: pregnancy.attended_by || null,
+            attended_by:
+              deliveryRecord?.delivery_attendant ||
+              pregnancy.attended_by ||
+              null,
           },
+          delivery_record: deliveryRecord,
 
           birth_plan: Boolean(
             pregnancy.birth_plan ||
@@ -2133,6 +2744,7 @@ export default function BhwMonthlyReport() {
 
     const autoDeliverySummary = {
       total: deliveredThisMonth.length,
+      with_pnv4: null,
       at_health_facility: deliveredThisMonth.filter((woman) =>
         /health|facility|hospital|clinic/i.test(
           woman.pregnancy_outcome?.place_of_delivery || "",
@@ -2608,38 +3220,6 @@ export default function BhwMonthlyReport() {
     <DashboardLayout>
       <div className="space-y-6 p-4 sm:p-6">
         {/* =================================================
-            PAPER FORM REPORT ORDER
-        ================================================= */}
-        <section className="rounded-xl border border-blue-200 bg-blue-50 p-4">
-          <h2 className="font-semibold text-blue-900">
-            Monthly Report – Paper Form Sequence
-          </h2>
-          <p className="mt-1 text-sm text-blue-800">
-            The PDF is organized to follow the three paper forms in this order:
-          </p>
-          <ol className="mt-3 grid gap-2 text-sm text-blue-900 md:grid-cols-3">
-            <li className="rounded-lg bg-white/80 p-3">
-              <strong>1. CHT Monthly Pregnancy Tracking Report</strong>
-              <span className="mt-1 block text-xs text-blue-700">
-                Area assignment and monthly pregnancy totals.
-              </span>
-            </li>
-            <li className="rounded-lg bg-white/80 p-3">
-              <strong>2. Pregnancy Tracking Form</strong>
-              <span className="mt-1 block text-xs text-blue-700">
-                Individual mother details, home visits, ANC, and delivery.
-              </span>
-            </li>
-            <li className="rounded-lg bg-white/80 p-3">
-              <strong>3. Postpartum &amp; Newborn Tracking Form</strong>
-              <span className="mt-1 block text-xs text-blue-700">
-                Postpartum visits, newborn details, screening, and immunization
-                dates.
-              </span>
-            </li>
-          </ol>
-        </section>
-        {/* =================================================
             HEADER
         ================================================= */}
 
@@ -2675,7 +3255,10 @@ export default function BhwMonthlyReport() {
 
             <p className="mt-1 text-xs text-gray-400">
               Pregnancy information is automatically populated from your
-              assigned areas.
+              assigned areas. In the PDF delivery table, Sex comes from the
+              mother's resident record and Weight comes directly from her
+              pregnancy registration weight
+              (pregnant_women.registration_weight_kg).
             </p>
           </div>
 
@@ -3001,46 +3584,29 @@ export default function BhwMonthlyReport() {
           description="Carryover pregnancies and new registrations during the selected month, including valid historical episodes."
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <NumberInput
+            <MetricValue
               label="Pregnancy Last Month"
               value={report.pregnancy_tracking.last_month}
-              disabled
-              onChange={() => {}}
             />
-
-            <NumberInput
+            <MetricValue
               label="New Pregnancies"
               value={report.pregnancy_tracking.new}
-              disabled
-              onChange={() => {}}
             />
-
-            <NumberInput
+            <MetricValue
               label="Total Pregnancies Tracked During Month"
               value={report.pregnancy_tracking.total}
-              disabled
-              onChange={() => {}}
             />
-
-            <NumberInput
+            <MetricValue
               label="With MC Book"
               value={report.pregnancy_tracking.mc_book}
-              disabled
-              onChange={() => {}}
             />
-
-            <NumberInput
+            <MetricValue
               label="With Birth Plan"
               value={report.pregnancy_tracking.birth_plan}
-              disabled
-              onChange={() => {}}
             />
-
-            <NumberInput
+            <MetricValue
               label="Completed Home Visits"
               value={report.pregnancy_tracking.completed_home_visits}
-              disabled
-              onChange={() => {}}
             />
           </div>
         </SectionCard>
@@ -3236,50 +3802,29 @@ export default function BhwMonthlyReport() {
         <SectionCard
           title="Deliveries This Month"
           icon={HeartPulse}
-          description="Delivery counts are calculated from recorded pregnancy outcomes and delivery dates. PNV4 remains manual because no PNV4 field was found in the reviewed records."
+          description="Automatically populated from delivery and postpartum supplementation records for the selected reporting month."
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <NumberInput
+            <MetricValue
               label="Number of Deliveries"
               value={report.deliveries.total}
-              disabled={!canEditReport(status)}
-              onChange={(value) => updateSection("deliveries", "total", value)}
             />
-
-            <NumberInput
+            <MetricValue
               label="Delivered at Health Facility"
               value={report.deliveries.at_health_facility}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("deliveries", "at_health_facility", value)
-              }
             />
-
-            <NumberInput
+            <MetricValue
               label="Delivered with PNV4"
-              value={report.deliveries.with_pnv4}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("deliveries", "with_pnv4", value)
-              }
+              value={report.deliveries.with_pnv4 ?? 0}
+              note="Distinct mothers with PNV4 recorded as given during the selected month."
             />
-
-            <NumberInput
+            <MetricValue
               label="Completed 4 Home Visits"
               value={report.deliveries.with_completed_4_hv}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("deliveries", "with_completed_4_hv", value)
-              }
             />
-
-            <NumberInput
+            <MetricValue
               label="Home Deliveries"
               value={report.deliveries.home_delivery}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("deliveries", "home_delivery", value)
-              }
             />
           </div>
         </SectionCard>
@@ -3290,22 +3835,15 @@ export default function BhwMonthlyReport() {
 
         <SectionCard title="Postpartum" icon={HeartPulse}>
           <div className="grid gap-4 md:grid-cols-2">
-            <NumberInput
+            <MetricValue
               label="FP with Completed Home Visit"
-              value={report.postpartum.fp_completed_home_visit}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("postpartum", "fp_completed_home_visit", value)
-              }
+              value={report.fp_completed_home_visit ?? 0}
+              note="Distinct FP clients with a saved Home Visit record during the selected month."
             />
-
-            <NumberInput
+            <MetricValue
               label="Pregnant Women to Track Next Month"
-              value={report.postpartum.pregnant_next_month}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("postpartum", "pregnant_next_month", value)
-              }
+              value={report.pregnant_to_track_next_month ?? 0}
+              note="Active, non-archived pregnancies with an EDC on or after the first day of the following month and no earlier recorded delivery."
             />
           </div>
         </SectionCard>
@@ -3330,42 +3868,24 @@ export default function BhwMonthlyReport() {
           <NewbornTrackingSummary data={report.newborn_tracking} />
         </SectionCard>
 
-        <SectionCard title="Maternal Health Activities" icon={HeartPulse}>
+        <SectionCard
+          title="Maternal Health Activities"
+          icon={HeartPulse}
+          description="Counts are retrieved from maternal assessments and postpartum supplementation records."
+        >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <NumberInput
+            <MetricValue
               label="Pregnant Women Given Deworming"
               value={report.pregnant_deworming}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                setReport((previous) => ({
-                  ...previous,
-                  pregnant_deworming: value,
-                }))
-              }
             />
-
-            <NumberInput
+            <MetricValue
               label="Postpartum Women Given Vitamin A"
               value={report.postpartum_vitamin_a}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                setReport((previous) => ({
-                  ...previous,
-                  postpartum_vitamin_a: value,
-                }))
-              }
             />
-
-            <NumberInput
+            <MetricValue
               label="Women of Reproductive Age Given Deworming"
-              value={report.women_deworming}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                setReport((previous) => ({
-                  ...previous,
-                  women_deworming: value,
-                }))
-              }
+              value={report.women_deworming ?? 0}
+              note="Unique WRA residents with a deworming record dated within the selected month."
             />
           </div>
         </SectionCard>
@@ -3374,322 +3894,236 @@ export default function BhwMonthlyReport() {
             FAMILY PLANNING
         ================================================= */}
 
-        <SectionCard title="Family Planning" icon={Users}>
-          {[
-            ["new_acceptors", "New Acceptors"],
-            ["dropouts", "Drop-outs"],
-            ["current_users", "Current Users"],
-          ].map(([section, title]) => (
-            <div
-              key={section}
-              className="mb-6 rounded-lg border border-gray-200 p-4 last:mb-0"
-            >
-              <h3 className="mb-4 font-semibold text-gray-800">{title}</h3>
-
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <NumberInput
-                  label="Age 15–19"
-                  value={report.family_planning[section].age_15_19}
-                  disabled={!canEditReport(status)}
-                  onChange={(value) =>
-                    updateNestedSection(
-                      "family_planning",
-                      section,
-                      "age_15_19",
-                      value,
-                    )
-                  }
-                />
-
-                <NumberInput
-                  label="Age 20–49"
-                  value={report.family_planning[section].age_20_49}
-                  disabled={!canEditReport(status)}
-                  onChange={(value) =>
-                    updateNestedSection(
-                      "family_planning",
-                      section,
-                      "age_20_49",
-                      value,
-                    )
-                  }
-                />
-
+        <SectionCard
+          title="Family Planning"
+          icon={Users}
+          description="Automatically summarized from family-planning client and method records. Age is calculated at the end of the selected reporting month."
+        >
+          <div className="overflow-x-auto">
+            <table className="min-w-full border-collapse text-sm">
+              <thead>
+                <tr className="bg-gray-50 text-left">
+                  <th className="border p-3">Indicator</th>
+                  <th className="border p-3 text-right">Age 15–19</th>
+                  <th className="border p-3 text-right">Age 20–49</th>
+                  <th className="border p-3 text-right">Method records</th>
+                </tr>
+              </thead>
+              <tbody>
                 {[
-                  ["btl", "BTL"],
-                  ["nsv", "NSV"],
-                  ["coc", "COC"],
-                  ["pop", "POP"],
-                  ["iud", "IUD"],
-                  ["dmpa", "DMPA"],
-                  ["lam", "LAM"],
-                  ["condom", "Condom"],
-                  ["implant", "Implant"],
-                ].map(([field, label]) => (
-                  <NumberInput
-                    key={field}
-                    label={label}
-                    value={report.family_planning[section][field]}
-                    disabled={!canEditReport(status)}
-                    onChange={(value) =>
-                      updateNestedSection(
-                        "family_planning",
-                        section,
-                        field,
-                        value,
-                      )
-                    }
-                  />
+                  ["New Acceptors", "new_acceptors"],
+                  ["Drop-outs", "dropouts"],
+                  ["Current Users", "current_users"],
+                ].map(([label, key]) => (
+                  <tr key={key}>
+                    <td className="border p-3 font-medium">{label}</td>
+                    <td className="border p-3 text-right tabular-nums">
+                      {report.family_planning[key]?.age_15_19 ?? 0}
+                    </td>
+                    <td className="border p-3 text-right tabular-nums">
+                      {report.family_planning[key]?.age_20_49 ?? 0}
+                    </td>
+                    <td className="border p-3 text-right tabular-nums">
+                      {[
+                        "btl",
+                        "nsv",
+                        "coc",
+                        "pop",
+                        "iud",
+                        "dmpa",
+                        "lam",
+                        "condom",
+                        "implant",
+                      ].reduce(
+                        (sum, method) =>
+                          sum +
+                          Number(report.family_planning[key]?.[method] || 0),
+                        0,
+                      )}
+                    </td>
+                  </tr>
                 ))}
-              </div>
-            </div>
-          ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ["BTL", "btl"],
+              ["NSV", "nsv"],
+              ["COC", "coc"],
+              ["POP", "pop"],
+              ["IUD", "iud"],
+              ["DMPA", "dmpa"],
+              ["LAM", "lam"],
+              ["Condom", "condom"],
+              ["Implant", "implant"],
+            ].map(([label, key]) => (
+              <MetricValue
+                key={key}
+                label={`Current Users – ${label}`}
+                value={report.family_planning.current_users?.[key] ?? 0}
+              />
+            ))}
+          </div>
         </SectionCard>
 
         {/* =================================================
             IEC / REFERRALS
         ================================================= */}
 
-        <SectionCard title="IEC and Other Referrals" icon={ClipboardList}>
+        <SectionCard
+          title="IEC and Other Referrals"
+          icon={ClipboardList}
+          description="Automatically generated from the community health activity registers for your assigned areas and selected reporting month."
+        >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <NumberInput
+            <MetricValue
               label="Consultation Referrals"
-              value={report.consultation_referrals}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                setReport((previous) => ({
-                  ...previous,
-                  consultation_referrals: value,
-                }))
-              }
+              value={report.consultation_referrals ?? 0}
             />
-
-            <NumberInput
+            <MetricValue
               label="TB-DOTS Referrals"
-              value={report.tb_dots_referrals}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                setReport((previous) => ({
-                  ...previous,
-                  tb_dots_referrals: value,
-                }))
-              }
+              value={report.tb_dots_referrals ?? 0}
             />
-
-            <NumberInput
+            <MetricValue
               label="Individual Health Counseling"
-              value={report.iec.individual_health_counseling}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("iec", "individual_health_counseling", value)
-              }
+              value={report.iec?.individual_health_counseling ?? 0}
             />
-
-            <NumberInput
+            <MetricValue
               label="Bench Conference"
-              value={report.iec.bench_conference}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("iec", "bench_conference", value)
-              }
+              value={report.iec?.bench_conference ?? 0}
             />
-
-            <NumberInput
+            <MetricValue
               label="Household Study Group"
-              value={report.iec.household_study_group}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("iec", "household_study_group", value)
-              }
+              value={report.iec?.household_study_group ?? 0}
             />
-
-            <NumberInput
+            <MetricValue
               label="Care Giver Class"
-              value={report.iec.care_giver_class}
-              disabled={!canEditReport(status)}
-              onChange={(value) =>
-                updateSection("iec", "care_giver_class", value)
-              }
+              value={report.iec?.care_giver_class ?? 0}
             />
           </div>
-
-          <div className="mt-5">
-            <label className="mb-1 block text-sm font-medium text-gray-700">
+          <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4">
+            <p className="text-xs font-semibold uppercase text-gray-500">
               Agencies Coordinated This Month
-            </label>
-
-            <textarea
-              rows={3}
-              value={report.agencies_coordinated}
-              disabled={!canEditReport(status)}
-              onChange={(e) =>
-                setReport((previous) => ({
-                  ...previous,
-                  agencies_coordinated: e.target.value,
-                }))
-              }
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
-              placeholder="Enter agencies coordinated this month..."
-            />
+            </p>
+            <p className="mt-2 text-sm text-gray-700">
+              {report.agencies_coordinated || "0"}
+            </p>
           </div>
         </SectionCard>
 
         {/* =================================================
-            DEATHS
+            MATERNAL AND CHILD DEATHS
         ================================================= */}
 
-        <SectionCard title="Maternal / Related Deaths" icon={AlertCircle}>
-          <div className="mb-4 rounded-lg border border-yellow-200 bg-yellow-50 p-4 text-sm text-yellow-800">
-            Death records are kept separate from individual pregnancy monitoring
-            because your current database does not have a dedicated maternal
-            deaths table.
-          </div>
-
-          <div className="space-y-3">
-            {report.deaths.map((death, index) => (
-              <div
-                key={index}
-                className="grid gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 md:grid-cols-5"
-              >
-                <input
-                  placeholder="Name"
-                  value={death.name || ""}
-                  disabled={!canEditReport(status)}
-                  onChange={(e) => {
-                    setReport((previous) => {
-                      const deaths = [...previous.deaths];
-
-                      deaths[index] = {
-                        ...deaths[index],
-                        name: e.target.value,
-                      };
-
-                      return {
-                        ...previous,
-                        deaths,
-                      };
-                    });
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-2"
-                />
-
-                <input
-                  placeholder="Age"
-                  type="number"
-                  value={death.age || ""}
-                  disabled={!canEditReport(status)}
-                  onChange={(e) => {
-                    setReport((previous) => {
-                      const deaths = [...previous.deaths];
-
-                      deaths[index] = {
-                        ...deaths[index],
-                        age: e.target.value,
-                      };
-
-                      return {
-                        ...previous,
-                        deaths,
-                      };
-                    });
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-2"
-                />
-
-                <input
-                  type="date"
-                  value={death.date_of_death || ""}
-                  disabled={!canEditReport(status)}
-                  onChange={(e) => {
-                    setReport((previous) => {
-                      const deaths = [...previous.deaths];
-
-                      deaths[index] = {
-                        ...deaths[index],
-                        date_of_death: e.target.value,
-                      };
-
-                      return {
-                        ...previous,
-                        deaths,
-                      };
-                    });
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-2"
-                />
-
-                <input
-                  placeholder="Cause of Death"
-                  value={death.cause || ""}
-                  disabled={!canEditReport(status)}
-                  onChange={(e) => {
-                    setReport((previous) => {
-                      const deaths = [...previous.deaths];
-
-                      deaths[index] = {
-                        ...deaths[index],
-                        cause: e.target.value,
-                      };
-
-                      return {
-                        ...previous,
-                        deaths,
-                      };
-                    });
-                  }}
-                  className="rounded-lg border border-gray-300 px-3 py-2"
-                />
-
-                <button
-                  type="button"
-                  disabled={!canEditReport(status)}
-                  onClick={() => {
-                    setReport((previous) => ({
-                      ...previous,
-
-                      deaths: previous.deaths.filter(
-                        (_, rowIndex) => rowIndex !== index,
-                      ),
-                    }));
-                  }}
-                  className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
-
-            <button
-              type="button"
-              disabled={!canEditReport(status)}
-              onClick={() =>
-                setReport((previous) => ({
-                  ...previous,
-
-                  deaths: [
-                    ...previous.deaths,
-
-                    {
-                      name: "",
-                      age: "",
-                      sex: "",
-                      date_of_death: "",
-                      cause: "",
-                    },
-                  ],
-                }))
+        {/* Console diagnostics are emitted when the RPC loads; this section
+            intentionally displays the raw verified rows returned by the RPC. */}
+        <SectionCard
+          title="Maternal, Child, and Other Deaths"
+          icon={AlertCircle}
+          description="Verified mortality records linked to residents, child health records, or pregnancy records in the BHW's active assigned areas during the selected reporting month."
+        >
+          <div className="mb-4 grid gap-3 sm:grid-cols-3">
+            <MetricValue
+              label="Maternal Deaths"
+              value={
+                (report.deaths || []).filter(
+                  (d) => d.death_category === "maternal",
+                ).length
               }
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-            >
-              + Add Death Record
-            </button>
-
-            {report.deaths.length === 0 && (
-              <p className="rounded-lg bg-gray-50 p-4 text-center text-sm text-gray-500">
-                No death records added.
-              </p>
-            )}
+            />
+            <MetricValue
+              label="Child Deaths"
+              value={
+                (report.deaths || []).filter(
+                  (d) => d.death_category === "child",
+                ).length
+              }
+            />
+            <MetricValue
+              label="Other Deaths"
+              value={
+                (report.deaths || []).filter(
+                  (d) => d.death_category === "other",
+                ).length
+              }
+            />
           </div>
+
+          {(report.deaths || []).length > 0 ? (
+            <div className="overflow-x-auto rounded-lg border border-gray-200">
+              <table className="min-w-full text-sm">
+                <thead className="bg-gray-50">
+                  <tr>
+                    {[
+                      "Name",
+                      "Age",
+                      "Sex",
+                      "Date of Death",
+                      "Cause",
+                      "Place of Death",
+                      "Category",
+                      "Maternal Classification",
+                    ].map((label) => (
+                      <th
+                        key={label}
+                        className="whitespace-nowrap border-b px-3 py-2 text-left text-xs font-semibold uppercase text-gray-500"
+                      >
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {(report.deaths || []).map((record) => (
+                    <tr key={record.id}>
+                      <td className="whitespace-nowrap px-3 py-2 font-medium text-gray-800">
+                        {record.deceased_name || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-gray-700">
+                        {record.age_at_death_years ?? "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-gray-700">
+                        {record.sex || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-gray-700">
+                        {formatDate(record.date_of_death)}
+                      </td>
+                      <td className="px-3 py-2 text-gray-700">
+                        {record.cause_of_death || "—"}
+                      </td>
+                      <td className="px-3 py-2 text-gray-700">
+                        {record.place_of_death || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 capitalize text-gray-700">
+                        {record.death_category || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 capitalize text-gray-700">
+                        {record.maternal_death_classification || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-6 text-center">
+              <p className="font-medium text-gray-700">
+                No verified deaths for this reporting month
+              </p>
+              <p className="mt-1 text-sm text-gray-500">
+                Check that the record is marked Verified, its date of death
+                falls within the selected month, and it is linked to a resident,
+                child health record, or pregnancy record in your assigned areas.
+              </p>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-gray-500">
+            Pending and rejected records are excluded. Child deaths are counted
+            using the child category and can be retrieved through
+            child_health_record_id even if resident_id is blank. Fetal outcomes
+            are not counted as resident deaths.
+          </p>
         </SectionCard>
 
         {/* =================================================

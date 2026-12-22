@@ -127,17 +127,9 @@ const VACCINE_OPTIONS = [
   "IPV",
   "PCV",
   "MCV",
+  "Td",
+  "MR",
 ];
-
-const DOSE_OPTIONS = {
-  BCG: ["Birth Dose"],
-  "Hepatitis B": ["Birth Dose"],
-  Pentavalent: ["1st Dose", "2nd Dose", "3rd Dose"],
-  OPV: ["1st Dose", "2nd Dose", "3rd Dose"],
-  IPV: ["1st Dose", "2nd Dose"],
-  PCV: ["1st Dose", "2nd Dose", "3rd Dose"],
-  MCV: ["1st Dose"],
-};
 
 const BCG_SCAR_OPTIONS = ["Yes", "No", "Unknown", "Not applicable"];
 
@@ -161,6 +153,8 @@ const NEXT_VACCINE_OPTIONS = [
   "PCV 2",
   "PCV 3",
   "MCV 1",
+  "Td",
+  "MR",
 ];
 
 const emptyForms = {
@@ -461,7 +455,7 @@ async function verifyResident(id) {
     throw new Error("Resident or household is archived or unavailable.");
   return data;
 }
-async function visibleChildren(rows) {
+async function verifyVisibleChildren(rows) {
   if (!navigator.onLine) return rows.filter(activeChild);
   const ids = rows.map((c) => c.id).filter((id) => /^\d+$/.test(String(id)));
   const verified = new Set();
@@ -493,6 +487,43 @@ async function verifyHealthRecord(id) {
   if (!data) throw new Error("Child record unavailable.");
   await verifyResident(data.resident_id);
 }
+
+const PAGE_SIZE = 8;
+
+function PaginationControls({ page, setPage, total, pageSize = PAGE_SIZE }) {
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const current = Math.min(page, pageCount);
+  if (total <= pageSize) return null;
+  const start = (current - 1) * pageSize + 1;
+  const end = Math.min(current * pageSize, total);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-4 py-3">
+      <p className="text-xs text-gray-500">
+        Showing {start}-{end} of {total} records · Page {current} of {pageCount}
+      </p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPage((value) => Math.max(1, value - 1))}
+          disabled={current <= 1}
+          className="rounded-lg border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
+          disabled={current >= pageCount}
+          className="rounded-lg border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function ChildMonitoring() {
   const [user, setUser] = useState(null);
 
@@ -523,8 +554,15 @@ export default function ChildMonitoring() {
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState("");
+  const [childrenPage, setChildrenPage] = useState(1);
+  const [pendingPage, setPendingPage] = useState(1);
 
   const [selectedChild, setSelectedChild] = useState(null);
+  const [gradeLevel, setGradeLevel] = useState("");
+  const [gradeSaving, setGradeSaving] = useState(false);
+  const [gradeLoading, setGradeLoading] = useState(false);
+  const [gradeError, setGradeError] = useState("");
+  const [gradeNotice, setGradeNotice] = useState("");
   const [motherCandidates, setMotherCandidates] = useState([]);
   const [showChildModal, setShowChildModal] = useState(false);
 
@@ -542,6 +580,10 @@ export default function ChildMonitoring() {
   });
 
   const [loadingRecords, setLoadingRecords] = useState(false);
+  // Read-only child mortality records entered through the Midwife workflow.
+  const [childDeathRecords, setChildDeathRecords] = useState([]);
+  const [childDeathLoading, setChildDeathLoading] = useState(false);
+  const [childDeathError, setChildDeathError] = useState("");
   // Manual child SMS: server validates BNS assignment and latest synced appointment.
   const [childSmsLogs, setChildSmsLogs] = useState([]);
   const [childSmsLoading, setChildSmsLoading] = useState(false);
@@ -920,7 +962,16 @@ export default function ChildMonitoring() {
   }, []);
   useEffect(() => {
     if (online && user?.id) runSync();
-  }, [online, user?.id]);
+    if (online && showChildModal && selectedChild) {
+      void fetchChildDeathRecords(selectedChild);
+    }
+  }, [
+    online,
+    user?.id,
+    showChildModal,
+    selectedChild?.id,
+    selectedChild?.health_record?.id,
+  ]);
 
   useEffect(() => {
     const storedUser = localStorage.getItem("user");
@@ -944,12 +995,14 @@ export default function ChildMonitoring() {
       setChildren([]);
       if (!navigator.onLine)
         setChildren(
-          await visibleChildren(await cachedMonitoringChildren(user.id)),
+          await verifyVisibleChildren(await cachedMonitoringChildren(user.id)),
         );
       if (navigator.onLine) {
         try {
           setChildren(
-            await visibleChildren(await refreshMonitoringChildren(user.id)),
+            await verifyVisibleChildren(
+              await refreshMonitoringChildren(user.id),
+            ),
           );
         } catch (error) {
           setChildren([]);
@@ -962,6 +1015,41 @@ export default function ChildMonitoring() {
       setSyncError(error.message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function fetchChildDeathRecords(child) {
+    const residentId = child?.id;
+    const childHealthRecordId = child?.health_record?.id;
+    setChildDeathRecords([]);
+    setChildDeathError("");
+    if (!residentId || !childHealthRecordId) return;
+    if (!navigator.onLine) {
+      setChildDeathError(
+        "Connect to the internet to view the child's death record.",
+      );
+      return;
+    }
+    setChildDeathLoading(true);
+    try {
+      await verifyHealthRecord(childHealthRecordId);
+      const { data, error } = await supabase
+        .from("mortality_records")
+        .select(
+          "id,resident_id,child_health_record_id,deceased_name,sex,date_of_birth,date_of_death,age_at_death_years,death_category,cause_of_death,place_of_death,source_of_information,remarks,verification_status,recorded_at,verified_at",
+        )
+        .eq("resident_id", residentId)
+        .eq("child_health_record_id", childHealthRecordId)
+        .eq("death_category", "child")
+        .order("date_of_death", { ascending: false });
+      if (error) throw error;
+      setChildDeathRecords(data || []);
+    } catch (error) {
+      setChildDeathError(
+        error.message || "Unable to load the child's death record.",
+      );
+    } finally {
+      setChildDeathLoading(false);
     }
   }
 
@@ -999,6 +1087,115 @@ export default function ChildMonitoring() {
     }
   }
 
+  async function loadChildGrade(child) {
+    const healthRecordId = child?.health_record?.id;
+    setGradeError("");
+    setGradeNotice("");
+    setGradeLevel(child?.health_record?.grade_level || "");
+    if (!healthRecordId || !navigator.onLine) return;
+    setGradeLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from("child_health_records")
+        .select("id,grade_level")
+        .eq("id", healthRecordId)
+        .maybeSingle();
+      if (error) throw error;
+      const savedGrade = data?.grade_level || "";
+      setGradeLevel(savedGrade);
+      setSelectedChild((current) =>
+        current && String(current.health_record?.id) === String(healthRecordId)
+          ? {
+              ...current,
+              health_record: {
+                ...current.health_record,
+                grade_level: savedGrade,
+              },
+            }
+          : current,
+      );
+    } catch (error) {
+      setGradeError(error.message || "Could not load the child's grade level.");
+    } finally {
+      setGradeLoading(false);
+    }
+  }
+
+  async function saveChildGrade() {
+    const healthRecordId = selectedChild?.health_record?.id;
+    if (!healthRecordId || gradeSaving) return;
+    if (!navigator.onLine) {
+      setGradeError(
+        "An internet connection is required to save the child's grade level.",
+      );
+      return;
+    }
+    setGradeSaving(true);
+    setGradeError("");
+    setGradeNotice("");
+    try {
+      const { data, error } = await supabase
+        .from("child_health_records")
+        .update({
+          grade_level: gradeLevel || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", healthRecordId)
+        .select("id,grade_level")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data)
+        throw new Error(
+          "The child profile was not updated. Check your access permissions.",
+        );
+      const savedGrade = data.grade_level || "";
+      setGradeLevel(savedGrade);
+      setSelectedChild((current) =>
+        current && String(current.health_record?.id) === String(healthRecordId)
+          ? {
+              ...current,
+              health_record: {
+                ...current.health_record,
+                grade_level: savedGrade,
+              },
+            }
+          : current,
+      );
+      setChildren((current) =>
+        current.map((child) =>
+          String(child.health_record?.id) === String(healthRecordId)
+            ? {
+                ...child,
+                health_record: {
+                  ...child.health_record,
+                  grade_level: savedGrade,
+                },
+              }
+            : child,
+        ),
+      );
+      setGradeNotice("Grade level saved to the child's profile.");
+      audit(
+        "bns_child_grade_level_updated",
+        null,
+        healthRecordId,
+        "success",
+        healthRecordId,
+      );
+    } catch (error) {
+      setGradeError(error.message || "Unable to save the child's grade level.");
+      audit(
+        "bns_child_grade_level_update_failed",
+        null,
+        healthRecordId,
+        "failed",
+        healthRecordId,
+      );
+    } finally {
+      setGradeSaving(false);
+    }
+  }
+
   function openChild(child) {
     if (!activeChild(child)) return;
     if (!child.health_record) {
@@ -1016,6 +1213,10 @@ export default function ChildMonitoring() {
       child.health_record.id,
     );
     setSelectedChild(child);
+    setGradeLevel(child.health_record?.grade_level || "");
+    setGradeError("");
+    setGradeNotice("");
+    if (navigator.onLine) void loadChildGrade(child);
     ++smsRequestRef.current;
     setChildSmsLogs([]);
     setChildSmsError("");
@@ -1027,6 +1228,7 @@ export default function ChildMonitoring() {
     setShowChildModal(true);
 
     fetchChildRecords(child);
+    void fetchChildDeathRecords(child);
   }
 
   function closeChildModal() {
@@ -1037,6 +1239,9 @@ export default function ChildMonitoring() {
     ++smsRequestRef.current;
     setShowChildModal(false);
     setSelectedChild(null);
+    setGradeLevel("");
+    setGradeError("");
+    setGradeNotice("");
     setEditingRecord(null);
   }
 
@@ -1286,15 +1491,8 @@ export default function ChildMonitoring() {
           return;
         }
 
-        if (!form.dose) {
-          alert("Please select the vaccine dose.");
-          return;
-        }
-
-        const validDoses = DOSE_OPTIONS[form.vaccine_name] || [];
-
-        if (!validDoses.includes(form.dose)) {
-          alert("Please select a valid dose for the selected vaccine.");
+        if (!String(form.dose ?? "").trim()) {
+          alert("Please enter the vaccine dose.");
           return;
         }
 
@@ -1665,6 +1863,32 @@ export default function ChildMonitoring() {
     });
   }, [children, search]);
 
+  useEffect(() => {
+    setChildrenPage(1);
+  }, [search]);
+
+  const childrenPageCount = Math.max(
+    1,
+    Math.ceil(filteredChildren.length / PAGE_SIZE),
+  );
+  const visibleChildren = filteredChildren.slice(
+    (Math.min(childrenPage, childrenPageCount) - 1) * PAGE_SIZE,
+    Math.min(childrenPage, childrenPageCount) * PAGE_SIZE,
+  );
+
+  const pendingPageCount = Math.max(
+    1,
+    Math.ceil(pendingChanges.length / PAGE_SIZE),
+  );
+  const visiblePendingChanges = pendingChanges.slice(
+    (Math.min(pendingPage, pendingPageCount) - 1) * PAGE_SIZE,
+    Math.min(pendingPage, pendingPageCount) * PAGE_SIZE,
+  );
+
+  useEffect(() => {
+    setPendingPage((page) => Math.min(page, pendingPageCount));
+  }, [pendingPageCount]);
+
   return (
     <DashboardLayout>
       <div className="p-4 md:p-6">
@@ -1748,7 +1972,7 @@ export default function ChildMonitoring() {
             <h2 className="font-semibold text-gray-800">Registered Children</h2>
 
             <p className="mt-1 text-xs text-gray-500">
-              Children below 5 years old within your assigned areas.
+              Registered children within your assigned areas.
             </p>
           </div>
 
@@ -1782,7 +2006,7 @@ export default function ChildMonitoring() {
                 </thead>
 
                 <tbody className="divide-y divide-gray-100">
-                  {filteredChildren.map((child) => {
+                  {visibleChildren.map((child) => {
                     const household = child.households;
                     const area = household?.local_areas;
                     const barangay = area?.barangays;
@@ -1856,6 +2080,11 @@ export default function ChildMonitoring() {
               </table>
             </div>
           )}
+          <PaginationControls
+            page={childrenPage}
+            setPage={setChildrenPage}
+            total={filteredChildren.length}
+          />
         </div>
       </div>
 
@@ -1903,7 +2132,7 @@ export default function ChildMonitoring() {
                   No pending monitoring changes on this device.
                 </p>
               ) : (
-                pendingChanges.map((item, index) => {
+                visiblePendingChanges.map((item, index) => {
                   const summary = pendingMonitoringSummary(item);
                   return (
                     <div
@@ -1933,6 +2162,11 @@ export default function ChildMonitoring() {
                 })
               )}
             </div>
+            <PaginationControls
+              page={pendingPage}
+              setPage={setPendingPage}
+              total={pendingChanges.length}
+            />
             <div className="flex justify-end gap-2 border-t p-4">
               <button
                 type="button"
@@ -2031,11 +2265,130 @@ export default function ChildMonitoring() {
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!showForm) {
+                        setActiveSection("death");
+                        void fetchChildDeathRecords(selectedChild);
+                      }
+                    }}
+                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm transition ${
+                      activeSection === "death"
+                        ? "bg-rose-600 font-medium text-white shadow-sm"
+                        : "text-gray-600 hover:bg-white"
+                    }`}
+                  >
+                    <Eye size={18} />
+                    <span className="flex-1">Child Death Record</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs ${
+                        activeSection === "death"
+                          ? "bg-white/20 text-white"
+                          : "bg-gray-200 text-gray-500"
+                      }`}
+                    >
+                      {childDeathRecords.length}
+                    </span>
+                  </button>
                 </div>
               </div>
 
               {/* Content */}
               <div className="min-h-0 flex-1 overflow-y-auto p-5">
+                <div className="mb-5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-indigo-950">
+                        Child Educational Information
+                      </h3>
+                      <p className="mt-1 text-xs text-indigo-800">
+                        Record the grade level once. Update it when the child
+                        advances.
+                      </p>
+                    </div>
+                    {selectedChild.health_record?.grade_level ? (
+                      <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-800">
+                        Saved in child profile
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                    <div className="flex-1">
+                      <label
+                        className="mb-1.5 block text-sm font-medium text-gray-700"
+                        htmlFor="child-grade-level"
+                      >
+                        Grade Level
+                      </label>
+                      <select
+                        id="child-grade-level"
+                        value={gradeLevel}
+                        onChange={(event) => setGradeLevel(event.target.value)}
+                        disabled={gradeLoading || gradeSaving || !online}
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-gray-100"
+                      >
+                        <option value="">Select grade level...</option>
+                        {[
+                          "Kindergarten",
+                          "Grade 1",
+                          "Grade 2",
+                          "Grade 3",
+                          "Grade 4",
+                          "Grade 5",
+                          "Grade 6",
+                          "Grade 7",
+                          "Grade 8",
+                          "Grade 9",
+                          "Grade 10",
+                          "Grade 11",
+                          "Grade 12",
+                          "Not currently enrolled",
+                          "Not applicable",
+                        ].map((grade) => (
+                          <option key={grade} value={grade}>
+                            {grade}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void saveChildGrade()}
+                      disabled={
+                        !online ||
+                        gradeLoading ||
+                        gradeSaving ||
+                        gradeLevel ===
+                          (selectedChild.health_record?.grade_level || "")
+                      }
+                      className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {gradeSaving ? "Saving..." : "Save Grade Level"}
+                    </button>
+                  </div>
+                  {gradeLoading && (
+                    <p className="mt-2 text-xs text-gray-500">
+                      Loading saved grade level...
+                    </p>
+                  )}
+                  {!online && (
+                    <p className="mt-2 text-xs text-amber-700">
+                      Connect to the internet to view or update the saved grade
+                      level.
+                    </p>
+                  )}
+                  {gradeError && (
+                    <p role="alert" className="mt-2 text-xs text-red-700">
+                      {gradeError}
+                    </p>
+                  )}
+                  {gradeNotice && (
+                    <p role="status" className="mt-2 text-xs text-green-700">
+                      {gradeNotice}
+                    </p>
+                  )}
+                </div>
                 {activeSection === "immunization" &&
                   !loadingRecords &&
                   (() => {
@@ -2165,7 +2518,15 @@ export default function ChildMonitoring() {
                       </div>
                     );
                   })()}
-                {loadingRecords ? (
+                {activeSection === "death" ? (
+                  <ChildDeathReadOnlyPanel
+                    records={childDeathRecords}
+                    loading={childDeathLoading}
+                    error={childDeathError}
+                    online={online}
+                    onRefresh={() => void fetchChildDeathRecords(selectedChild)}
+                  />
+                ) : loadingRecords ? (
                   <div className="flex items-center justify-center py-20">
                     <div className="h-8 w-8 animate-spin rounded-full border-4 border-gray-200 border-t-blue-600" />
                   </div>
@@ -2335,12 +2696,267 @@ export default function ChildMonitoring() {
 }
 
 /* =============================================================
+   CHILD DEATH RECORD — BNS READ-ONLY VIEW
+   Records are created and verified by the Midwife workflow.
+============================================================= */
+
+function ChildDeathReadOnlyPanel({
+  records,
+  loading,
+  error,
+  online,
+  onRefresh,
+}) {
+  const formatAgeAtDeath = (birthDate, deathDate, yearsValue) => {
+    if (!birthDate || !deathDate)
+      return yearsValue == null ? "Not available" : `${yearsValue} year(s)`;
+    const birth = new Date(`${String(birthDate).slice(0, 10)}T00:00:00Z`);
+    const death = new Date(`${String(deathDate).slice(0, 10)}T00:00:00Z`);
+    if (
+      Number.isNaN(birth.getTime()) ||
+      Number.isNaN(death.getTime()) ||
+      death < birth
+    ) {
+      return yearsValue == null ? "Not available" : `${yearsValue} year(s)`;
+    }
+    let years = death.getUTCFullYear() - birth.getUTCFullYear();
+    let months = death.getUTCMonth() - birth.getUTCMonth();
+    let days = death.getUTCDate() - birth.getUTCDate();
+    if (days < 0) {
+      months -= 1;
+      const previousMonth = new Date(
+        Date.UTC(death.getUTCFullYear(), death.getUTCMonth(), 0),
+      );
+      days += previousMonth.getUTCDate();
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+    if (years > 0) return `${years} year(s), ${months} month(s)`;
+    if (months > 0) return `${months} month(s), ${days} day(s)`;
+    return `${Math.max(0, Math.floor((death - birth) / 86400000))} day(s)`;
+  };
+
+  const classifications = (record) => {
+    if (!record.date_of_birth || !record.date_of_death) return [];
+    const birth = new Date(
+      `${String(record.date_of_birth).slice(0, 10)}T00:00:00Z`,
+    );
+    const death = new Date(
+      `${String(record.date_of_death).slice(0, 10)}T00:00:00Z`,
+    );
+    if (
+      Number.isNaN(birth.getTime()) ||
+      Number.isNaN(death.getTime()) ||
+      death < birth
+    )
+      return [];
+    const days = Math.floor((death - birth) / 86400000);
+    const firstBirthday = new Date(birth);
+    firstBirthday.setUTCFullYear(firstBirthday.getUTCFullYear() + 1);
+    const fifthBirthday = new Date(birth);
+    fifthBirthday.setUTCFullYear(fifthBirthday.getUTCFullYear() + 5);
+    const result = [];
+    if (days <= 27) result.push("Neonatal (0–27 days)");
+    if (days <= 6) result.push("Early neonatal (0–6 days)");
+    if (death < firstBirthday) result.push("Infant (under 1 year)");
+    if (death < fifthBirthday) result.push("Under-five");
+    return result;
+  };
+
+  return (
+    <section className="rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-bold text-rose-950">Child Death Record</h3>
+          <p className="mt-1 text-xs text-slate-600">
+            View-only record linked to the child's resident and child health
+            records. Death records are entered and verified by the Midwife.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={!online || loading}
+          className="inline-flex items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-800 disabled:opacity-50"
+        >
+          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          Refresh
+        </button>
+      </div>
+
+      {!online && (
+        <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+          Connect to the internet to view death records. Mortality records are
+          not stored in the BNS offline monitoring cache.
+        </p>
+      )}
+      {error && (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700"
+        >
+          {error}
+        </p>
+      )}
+
+      <div className="mt-4 flex items-center justify-between">
+        <p className="text-sm font-semibold text-slate-700">
+          {loading ? "Loading death records..." : `${records.length} record(s)`}
+        </p>
+        <span className="rounded-full bg-white px-3 py-1 text-xs text-slate-600">
+          BNS view-only access
+        </span>
+      </div>
+
+      {loading ? (
+        <div className="py-10 text-center text-sm text-slate-500">
+          Loading...
+        </div>
+      ) : records.length === 0 ? (
+        <div className="mt-3 rounded-lg border border-dashed border-rose-200 bg-white p-8 text-center">
+          <p className="font-medium text-slate-600">
+            No child death records linked to this child.
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            If a death has been recorded by the Midwife, refresh this section.
+          </p>
+        </div>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {records.map((record) => {
+            const status = String(
+              record.verification_status || "pending",
+            ).toLowerCase();
+            const statusStyle =
+              status === "verified"
+                ? "bg-emerald-100 text-emerald-800"
+                : status === "rejected"
+                  ? "bg-red-100 text-red-800"
+                  : "bg-amber-100 text-amber-800";
+            const ageText = formatAgeAtDeath(
+              record.date_of_birth,
+              record.date_of_death,
+              record.age_at_death_years,
+            );
+            const groups = classifications(record);
+            return (
+              <article
+                key={record.id}
+                className="rounded-xl border border-slate-200 bg-white p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {record.deceased_name || "Child death record"}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Date of death: {formatDate(record.date_of_death)} · Sex:{" "}
+                      {record.sex || "-"}
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${statusStyle}`}
+                  >
+                    {status} verification
+                  </span>
+                </div>
+                <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+                  <div>
+                    <p className="text-xs text-slate-500">Age at death</p>
+                    <p className="font-medium text-slate-800">{ageText}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Cause of death</p>
+                    <p className="font-medium text-slate-800">
+                      {record.cause_of_death || "-"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Place of death</p>
+                    <p className="text-slate-800">
+                      {record.place_of_death || "-"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">
+                      Source of information
+                    </p>
+                    <p className="text-slate-800">
+                      {record.source_of_information || "-"}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <p className="text-xs font-semibold text-slate-500">
+                    Applicable age classifications
+                  </p>
+                  {groups.length ? (
+                    <div className="mt-1 flex flex-wrap gap-2">
+                      {groups.map((label) => (
+                        <span
+                          key={label}
+                          className="rounded-full bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800"
+                        >
+                          {label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-sm text-slate-500">
+                      No age classification available.
+                    </p>
+                  )}
+                </div>
+                {record.remarks && (
+                  <div className="mt-3 rounded-lg bg-slate-50 p-3">
+                    <p className="text-xs text-slate-500">Remarks</p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
+                      {record.remarks}
+                    </p>
+                  </div>
+                )}
+                <p className="mt-3 text-right text-[11px] text-slate-400">
+                  Recorded:{" "}
+                  {record.recorded_at
+                    ? new Date(record.recorded_at).toLocaleString()
+                    : "Not available"}
+                  {record.verified_at
+                    ? ` · Verified: ${new Date(record.verified_at).toLocaleString()}`
+                    : ""}
+                </p>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* =============================================================
    SECTION CONTENT
 ============================================================= */
 
 function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
   const config = sectionConfig[section];
   const Icon = config.icon;
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(records.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const visibleRecords = records.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE,
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [section]);
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, pageCount));
+  }, [pageCount]);
 
   return (
     <div>
@@ -2383,7 +2999,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
         <div className="overflow-hidden rounded-xl border border-gray-200">
           {section === "newborn" && (
             <NewbornTrackingTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2391,7 +3007,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "monitoring" && (
             <MonitoringTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2399,7 +3015,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "immunization" && (
             <ImmunizationTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2407,7 +3023,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "feeding" && (
             <FeedingTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2415,7 +3031,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "micronutrients" && (
             <MicronutrientTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2423,7 +3039,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "deworming" && (
             <DewormingTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2431,7 +3047,7 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "sick" && (
             <SickConsultationTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -2439,13 +3055,18 @@ function SectionContent({ section, records, onAdd, onEdit, onDelete }) {
 
           {section === "followup" && (
             <FollowupTable
-              records={records}
+              records={visibleRecords}
               onEdit={onEdit}
               onDelete={onDelete}
             />
           )}
         </div>
       )}
+      <PaginationControls
+        page={safePage}
+        setPage={setPage}
+        total={records.length}
+      />
     </div>
   );
 }
@@ -3447,8 +4068,6 @@ function RecordForm({ section, form, onChange, motherCandidates = [] }) {
   }
 
   if (section === "immunization") {
-    const availableDoses = DOSE_OPTIONS[form.vaccine_name] || [];
-
     return (
       <div className="grid gap-5 sm:grid-cols-2">
         {/* VACCINATION DATE */}
@@ -3470,13 +4089,15 @@ function RecordForm({ section, form, onChange, motherCandidates = [] }) {
           options={VACCINE_OPTIONS}
         />
 
-        {/* DOSE */}
-        <SelectField
+        {/* DOSE — free-text input */}
+        <InputField
           label="Dose"
           name="dose"
+          type="text"
           value={form.dose || ""}
           onChange={onChange}
-          options={availableDoses}
+          placeholder="e.g. Birth Dose, 1st Dose, 2nd Dose"
+          required
         />
 
         {/* BCG SCAR */}

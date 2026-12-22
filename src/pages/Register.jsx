@@ -25,6 +25,7 @@ const initialForm = {
   username: "",
   district_id: "",
   barangay_id: "",
+  barangay_ids: [],
   password: "",
   confirm_password: "",
 };
@@ -35,6 +36,10 @@ function Register() {
   const [form, setForm] = useState(initialForm);
 
   const isCommunityWorker = ["bns", "bhw"].includes(form.role);
+  // BNS/BHW keep one barangay; Midwives may select multiple barangays
+  // within the selected district; Nurses cover the whole district.
+  const requiresBarangay = ["bns", "bhw", "midwife"].includes(form.role);
+  const isMidwife = form.role === "midwife";
 
   const [districts, setDistricts] = useState([]);
   const [barangays, setBarangays] = useState([]);
@@ -49,7 +54,8 @@ function Register() {
     setForm((previous) => ({
       ...previous,
       [field]: value,
-      ...(field === "district_id" ? { barangay_id: "" } : {}),
+      ...(field === "district_id" ? { barangay_id: "", barangay_ids: [] } : {}),
+      ...(field === "role" ? { barangay_id: "", barangay_ids: [] } : {}),
     }));
     setError("");
     setSuccess("");
@@ -135,10 +141,25 @@ function Register() {
       return;
     }
 
-    if (!form.district_id || (isCommunityWorker && !form.barangay_id)) {
+    const selectedBarangayIds = isMidwife
+      ? [
+          ...new Set(
+            (form.barangay_ids || []).map(Number).filter(Number.isFinite),
+          ),
+        ]
+      : form.barangay_id
+        ? [Number(form.barangay_id)]
+        : [];
+
+    if (
+      !form.district_id ||
+      (requiresBarangay && selectedBarangayIds.length === 0)
+    ) {
       setError(
-        isCommunityWorker
-          ? "Please select your district and barangay."
+        requiresBarangay
+          ? isMidwife
+            ? "Please select your district and at least one assigned barangay."
+            : "Please select your district and assigned barangay."
           : "Please select your district.",
       );
       return;
@@ -178,9 +199,11 @@ function Register() {
         p_username: username,
         p_password: form.password,
         p_district_id: Number(form.district_id),
-        ...(isCommunityWorker
-          ? { p_barangay_id: Number(form.barangay_id) }
-          : {}),
+        ...(isMidwife
+          ? { p_barangay_ids: selectedBarangayIds }
+          : isCommunityWorker
+            ? { p_barangay_id: Number(form.barangay_id) }
+            : {}),
       };
 
       const { data, error: registrationError } = await supabase.rpc(
@@ -197,7 +220,9 @@ function Register() {
       setSuccess(
         isCommunityWorker
           ? "Registration submitted. Your account is inactive until an authorized health office staff member activates it."
-          : "Registration submitted. Your Nurse or Midwife account is awaiting CHO approval.",
+          : form.role === "midwife"
+            ? `Registration submitted with ${selectedBarangayIds.length} assigned barangay${selectedBarangayIds.length === 1 ? "" : "s"}. Your Midwife account is awaiting CHO approval.`
+            : "Registration submitted. Your Nurse account covers the entire district and is awaiting CHO approval.",
       );
       setForm(initialForm);
       setBarangays([]);
@@ -205,8 +230,13 @@ function Register() {
       console.error("Registration failed:", err);
 
       const message = String(err?.message || "").toLowerCase();
+      const errorCode = String(err?.code || "");
 
-      if (
+      if (errorCode === "pgrst202" || message.includes("schema cache")) {
+        setError(
+          "The registration database function is outdated. Please ask the system administrator to run the latest register_health_staff SQL migration, then refresh this page.",
+        );
+      } else if (
         message.includes("username already exists") ||
         message.includes("duplicate key")
       ) {
@@ -325,7 +355,7 @@ function Register() {
                     {
                       value: "midwife",
                       title: "Midwife",
-                      description: "District Midwife · CHO approval",
+                      description: "Assigned Barangay Midwife · CHO approval",
                     },
                   ].map((option) => (
                     <button
@@ -465,9 +495,11 @@ function Register() {
                 </h2>
 
                 <p className="mb-4 text-sm leading-6 text-slate-500">
-                  {isCommunityWorker
-                    ? "Select your district and barangay. Your assignment must be verified before activation."
-                    : "Select your district. The CHO will review your registration before activation."}
+                  {isMidwife
+                    ? "Select your district and all barangays where you are assigned. Every selected barangay must belong to that district."
+                    : isCommunityWorker
+                      ? "Select your district and assigned barangay."
+                      : "Select your district. Nurses cover the entire district; the CHO will review your registration before activation."}
                 </p>
 
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -498,28 +530,98 @@ function Register() {
                     </select>
                   </div>
 
-                  {isCommunityWorker && (
-                    <div>
-                      <label className={labelClass} htmlFor="barangay_id">
-                        Barangay *
-                      </label>
-                      <select
-                        id="barangay_id"
-                        className={inputClass}
-                        value={form.barangay_id}
-                        onChange={(e) =>
-                          updateField("barangay_id", e.target.value)
-                        }
-                        required
-                        disabled={loading || !form.district_id}
+                  {requiresBarangay && (
+                    <div className={isMidwife ? "sm:col-span-2" : ""}>
+                      <label
+                        className={labelClass}
+                        htmlFor={isMidwife ? "barangay_ids" : "barangay_id"}
                       >
-                        <option value="">Select barangay</option>
-                        {barangays.map((barangay) => (
-                          <option key={barangay.id} value={barangay.id}>
-                            {barangay.name}
-                          </option>
-                        ))}
-                      </select>
+                        {isMidwife
+                          ? "Assigned Barangays *"
+                          : "Assigned Barangay *"}
+                      </label>
+                      {isMidwife ? (
+                        <>
+                          <div
+                            id="barangay_ids"
+                            className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3"
+                          >
+                            {!form.district_id ? (
+                              <p className="text-sm text-slate-500">
+                                Select a district first.
+                              </p>
+                            ) : barangays.length === 0 ? (
+                              <p className="text-sm text-slate-500">
+                                No barangays are available in this district.
+                              </p>
+                            ) : (
+                              barangays.map((barangay) => {
+                                const selected = (form.barangay_ids || [])
+                                  .map(String)
+                                  .includes(String(barangay.id));
+                                return (
+                                  <label
+                                    key={barangay.id}
+                                    className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-blue-50"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selected}
+                                      disabled={loading}
+                                      onChange={(e) =>
+                                        setForm((previous) => {
+                                          const current = new Set(
+                                            (previous.barangay_ids || []).map(
+                                              String,
+                                            ),
+                                          );
+                                          if (e.target.checked)
+                                            current.add(String(barangay.id));
+                                          else
+                                            current.delete(String(barangay.id));
+                                          return {
+                                            ...previous,
+                                            barangay_ids: Array.from(current),
+                                          };
+                                        })
+                                      }
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                    />
+                                    <span>{barangay.name}</span>
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+                          <p className="mt-2 text-xs text-slate-500">
+                            Check all barangays where you are assigned. You may
+                            select more than one, but all must be in the same
+                            district.
+                          </p>
+                          <p className="mt-1 text-xs font-semibold text-blue-700">
+                            {(form.barangay_ids || []).length} barangay(s)
+                            selected
+                          </p>
+                        </>
+                      ) : (
+                        <select
+                          id="barangay_id"
+                          className={inputClass}
+                          value={form.barangay_id}
+                          onChange={(e) =>
+                            updateField("barangay_id", e.target.value)
+                          }
+                          required
+                          disabled={loading || !form.district_id}
+                        >
+                          <option value="">Select barangay</option>
+                          {barangays.map((barangay) => (
+                            <option key={barangay.id} value={barangay.id}>
+                              {barangay.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   )}
                 </div>

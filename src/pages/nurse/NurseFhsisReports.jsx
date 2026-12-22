@@ -503,6 +503,34 @@ function ObjectIndicators({ data, sections }) {
   );
 }
 
+function flattenIndicatorRows(value, prefix = "") {
+  if (!isObject(value)) return [];
+  return Object.entries(value).flatMap(([key, child]) => {
+    const label = prefix ? `${prefix} / ${formatLabel(key)}` : formatLabel(key);
+    if (isObject(child)) return flattenIndicatorRows(child, label);
+    if (Array.isArray(child))
+      return [{ key: `${prefix}.${key}`, cells: [label, child.length] }];
+    if (child === null || child === undefined || child === "") {
+      return [{ key: `${prefix}.${key}`, cells: [label, "Not available"] }];
+    }
+    return [{ key: `${prefix}.${key}`, cells: [label, child] }];
+  });
+}
+
+function NestedIndicators({
+  data,
+  emptyText = "No indicator data was saved in this report.",
+}) {
+  const rows = flattenIndicatorRows(isObject(data) ? data : {});
+  return (
+    <DataTable
+      headers={["Indicator", "Reported Total"]}
+      rows={rows}
+      emptyText={emptyText}
+    />
+  );
+}
+
 function BnsChildIndicators({ data }) {
   const source = isObject(data) ? data : {};
 
@@ -675,6 +703,20 @@ function FhsisReportDocument({
 
   const bhwData = isObject(data.bhw_maternal_community_indicators)
     ? data.bhw_maternal_community_indicators
+    : {};
+  const maternalData = isObject(data.maternal_anc_indicators)
+    ? data.maternal_anc_indicators
+    : {};
+  const maternalDeliveryData = isObject(
+    data.maternal_delivery_postpartum_indicators,
+  )
+    ? data.maternal_delivery_postpartum_indicators
+    : {};
+  const childCareData = isObject(data.child_care_service_indicators)
+    ? data.child_care_service_indicators
+    : {};
+  const oralHealthData = isObject(data.oral_health_service_indicators)
+    ? data.oral_health_service_indicators
     : {};
 
   const sourceCounts = isObject(data.source_counts) ? data.source_counts : {};
@@ -896,9 +938,41 @@ function FhsisReportDocument({
           />
         </ReportSection>
 
+        <ReportSection
+          number="VII"
+          title="ANC and Maternal Assessment Indicators (FHSIS B1)"
+          description="Maternal assessment and ANC indicators saved by the Midwife for this reporting period."
+        >
+          <NestedIndicators data={maternalData} />
+        </ReportSection>
+
+        <ReportSection
+          number="VIII"
+          title="Maternal Delivery and Postpartum Indicators (FHSIS B2–B3)"
+          description="Delivery, birth outcome, and postpartum indicators from the submitted Midwife report."
+        >
+          <NestedIndicators data={maternalDeliveryData} />
+        </ReportSection>
+
+        <ReportSection
+          number="IX"
+          title="Child Care and Services (FHSIS Section C)"
+          description={`Child-care indicators for ${MONTHS[Number(report.reporting_month) - 1] || "the selected reporting month"} ${report.reporting_year}. School-age Td/MR labels follow the reporting month; Grade 1 and Grade 7 totals remain unavailable until verified school-grade data are recorded.`}
+        >
+          <NestedIndicators data={childCareData} />
+        </ReportSection>
+
+        <ReportSection
+          number="X"
+          title="Oral Health Care and Services (FHSIS Section D)"
+          description="Oral-health service indicators from the submitted Midwife report."
+        >
+          <NestedIndicators data={oralHealthData} />
+        </ReportSection>
+
         {report.review_notes && (
           <ReportSection
-            number="VII"
+            number="XI"
             title="Nurse Review Notes"
             description="Review comments recorded by the District Nurse."
           >
@@ -908,7 +982,7 @@ function FhsisReportDocument({
 
         {report.cho_review_notes && (
           <ReportSection
-            number="VIII"
+            number="XII"
             title="CHO Final Review Notes"
             description="Final decision notes recorded by CHO/Admin."
           >
@@ -1025,6 +1099,20 @@ function ReportDetailsModal({
           : {},
         bhwTotals: isObject(data.bhw_maternal_community_indicators)
           ? data.bhw_maternal_community_indicators
+          : {},
+        maternalTotals: isObject(data.maternal_anc_indicators)
+          ? data.maternal_anc_indicators
+          : {},
+        maternalDeliveryTotals: isObject(
+          data.maternal_delivery_postpartum_indicators,
+        )
+          ? data.maternal_delivery_postpartum_indicators
+          : {},
+        childCareTotals: isObject(data.child_care_service_indicators)
+          ? data.child_care_service_indicators
+          : {},
+        oralHealthTotals: isObject(data.oral_health_service_indicators)
+          ? data.oral_health_service_indicators
           : {},
         bnsCount: Number(bnsCount) || 0,
         bhwCount: Number(bhwCount) || 0,

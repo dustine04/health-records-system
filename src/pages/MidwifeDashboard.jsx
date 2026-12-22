@@ -50,13 +50,43 @@ import DashboardLayout from "../components/DashboardLayout";
 import { supabase } from "../lib/supabase";
 
 const one = (v) => (Array.isArray(v) ? v[0] : v);
+
+function getAssignedBarangayIds(user) {
+  const fromIds = Array.isArray(user?.barangay_ids) ? user.barangay_ids : [];
+  const fromObjects = Array.isArray(user?.assigned_barangays)
+    ? user.assigned_barangays.map((barangay) => barangay?.id)
+    : [];
+  const values = [...fromIds, ...fromObjects];
+
+  // Backward compatibility for older sessions; ask the user to sign in again
+  // after the updated mchms_login has been deployed to receive all assignments.
+  if (!values.length && user?.barangay_id != null) {
+    values.push(user.barangay_id);
+  }
+
+  return [...new Set(values.filter((id) => id != null).map(String))];
+}
+
 async function verifyDashboardAccount(user) {
+  const assignedIds = getAssignedBarangayIds(user);
+
+  if (
+    user?.role === "midwife" &&
+    (user?.district_id == null || assignedIds.length === 0)
+  ) {
+    throw new Error(
+      "Your Midwife account must have a district and at least one assigned barangay. Please sign in again or contact the CHO administrator.",
+    );
+  }
+
   const { data, error } = await supabase
     .from("users")
     .select("id,role,district_id,barangay_id,is_active,is_retired")
     .eq("id", user.id)
     .maybeSingle();
+
   if (error) throw error;
+
   if (
     !data ||
     data.role !== user.role ||
@@ -64,10 +94,13 @@ async function verifyDashboardAccount(user) {
     data.is_retired !== false ||
     String(data.district_id) !== String(user.district_id) ||
     String(data.barangay_id ?? "") !== String(user.barangay_id ?? "")
-  )
+  ) {
     throw new Error(
-      "Account inactive, retired or assignment changed. Please sign in again.",
+      "Account inactive, retired or primary assignment changed. Please sign in again.",
     );
+  }
+
+  return assignedIds;
 }
 function eligibleResident(resident) {
   return (
@@ -75,20 +108,35 @@ function eligibleResident(resident) {
     one(resident.households)?.is_archived === false
   );
 }
-async function filterPostpartumRows(rows) {
+async function filterPostpartumRows(rows, user) {
   const ids = [
     ...new Set(rows.map((r) => r.pregnancy_id).filter((id) => id != null)),
   ];
   const allowed = new Set();
+  const assignedIds = new Set(getAssignedBarangayIds(user));
   for (let i = 0; i < ids.length; i += 100) {
     const { data, error } = await supabase
       .from("pregnant_women")
-      .select("id,is_archived,residents(is_archived,households(is_archived))")
+      .select(
+        "id,is_archived,residents(is_archived,households(is_archived,local_areas(barangays(id,district_id))))",
+      )
       .in("id", ids.slice(i, i + 100))
       .eq("is_archived", false);
     if (error) throw error;
-    for (const p of data || [])
-      if (eligibleResident(one(p.residents))) allowed.add(String(p.id));
+    for (const pregnancy of data || []) {
+      const resident = one(pregnancy.residents);
+      const household = one(resident?.households);
+      const localArea = one(household?.local_areas);
+      const barangay = one(localArea?.barangays);
+      const sameBarangay =
+        user?.role !== "midwife" ||
+        (assignedIds.has(String(barangay?.id ?? "")) &&
+          String(barangay?.district_id ?? "") ===
+            String(user?.district_id ?? ""));
+      if (eligibleResident(resident) && sameBarangay) {
+        allowed.add(String(pregnancy.id));
+      }
+    }
   }
   return rows.filter((r) => allowed.has(String(r.pregnancy_id)));
 }
@@ -270,6 +318,7 @@ function MidwifeDashboard() {
   const [showAllAppointments, setShowAllAppointments] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [assignedDistrict, setAssignedDistrict] = useState(null);
+  const [assignedBarangays, setAssignedBarangays] = useState([]);
   const [showMissedNotifications, setShowMissedNotifications] = useState(false);
   const bellRef = useRef(null);
   const [bellPosition, setBellPosition] = useState({});
@@ -429,10 +478,15 @@ function MidwifeDashboard() {
       setSmsSending(false);
     }
   };
-  // Load district-scoped children and their latest completed growth/immunization
-  // records. The server independently rechecks all eligibility before sending.
+  // Load children and latest growth/immunization records from every barangay
+  // assigned to the Midwife. The SMS server must independently recheck scope.
   const loadChildAppointments = useCallback(async () => {
-    if (!user?.id || user.role !== "midwife" || user.district_id == null) {
+    if (
+      !user?.id ||
+      user.role !== "midwife" ||
+      user.district_id == null ||
+      getAssignedBarangayIds(user).length === 0
+    ) {
       setChildAppointments([]);
       return;
     }
@@ -445,7 +499,7 @@ function MidwifeDashboard() {
         const { data, error } = await supabase
           .from("child_health_records")
           .select(
-            `id,resident_id,residents(id,is_archived,first_name,middle_name,last_name,households(id,is_archived,household_code,local_area_id,local_areas(id,name,barangays(id,name,district_id))))`,
+            `id,resident_id,residents(id,is_archived,first_name,middle_name,last_name,households(id,is_archived,household_code,local_area_id,local_areas(id,name,barangay_id,barangays(id,name,district_id))))`,
           )
           .order("id", { ascending: true })
           .range(offset, offset + 499);
@@ -454,6 +508,7 @@ function MidwifeDashboard() {
         if (!data || data.length < 500) break;
       }
       const single = (v) => (Array.isArray(v) ? v[0] : v);
+      const assignedIds = new Set(getAssignedBarangayIds(user));
       const scoped = children
         .map((child) => {
           const resident = single(child.residents);
@@ -465,6 +520,7 @@ function MidwifeDashboard() {
         .filter(
           (child) =>
             eligibleResident(child.resident) &&
+            assignedIds.has(String(child.barangay?.id ?? "")) &&
             String(child.barangay?.district_id) === String(user.district_id),
         );
       const ids = scoped.map((child) => child.id);
@@ -528,7 +584,7 @@ function MidwifeDashboard() {
     } finally {
       setChildLoading(false);
     }
-  }, [user?.id, user?.role, user?.district_id]);
+  }, [user]);
 
   useEffect(() => {
     loadChildAppointments();
@@ -604,21 +660,25 @@ function MidwifeDashboard() {
       const { data: child, error: childError } = await supabase
         .from("child_health_records")
         .select(
-          "id,residents(is_archived,households(is_archived,local_areas(barangays(district_id))))",
+          "id,residents(is_archived,households(is_archived,local_areas(barangays(id,district_id))))",
         )
         .eq("id", childSmsTarget.childId)
         .maybeSingle();
       if (childError) throw childError;
       const resident = one(child?.residents);
+      const childBarangay = one(
+        one(one(resident?.households)?.local_areas)?.barangays,
+      );
+      const assignedIds = new Set(getAssignedBarangayIds(user));
       if (
         !eligibleResident(resident) ||
-        String(
-          one(one(one(resident.households).local_areas).barangays)?.district_id,
-        ) !== String(user.district_id)
-      )
+        String(childBarangay?.district_id ?? "") !== String(user.district_id) ||
+        !assignedIds.has(String(childBarangay?.id ?? ""))
+      ) {
         throw new Error(
-          "Child archived or outside your district. Refresh the dashboard.",
+          "Child archived or outside your assigned barangays. Refresh the dashboard.",
         );
+      }
       const token = sessionStorage.getItem("mchms_session_token");
       if (!token) throw new Error("Please log in again to send child SMS.");
       const { data, error } = await supabase.functions.invoke(
@@ -722,8 +782,19 @@ function MidwifeDashboard() {
   ========================================================= */
 
   const loadDashboard = useCallback(async () => {
-    if (!user?.id || user.role !== "midwife") {
+    if (
+      !user?.id ||
+      user.role !== "midwife" ||
+      user.district_id == null ||
+      getAssignedBarangayIds(user).length === 0
+    ) {
+      setPregnancies([]);
+      setHomeVisits([]);
+      setWorkerCount(0);
       setLoading(false);
+      setErrorMessage(
+        "Your Midwife account must have a district and at least one assigned barangay. Please sign in again or contact the CHO administrator.",
+      );
       return;
     }
 
@@ -740,9 +811,8 @@ function MidwifeDashboard() {
     });
     try {
       /*
-       * LOAD THE DISTRICT ASSIGNED TO THE CURRENT MIDWIFE.
-       * Keep this inside try/catch so a lookup failure does not leave the
-       * dashboard stuck in its loading state.
+       * LOAD THE DISTRICT AND ALL BARANGAYS ASSIGNED TO THE CURRENT MIDWIFE.
+       * Midwives are limited to their selected barangays within this district.
        */
       await verifyDashboardAccount(user);
       if (user.district_id != null) {
@@ -757,6 +827,28 @@ function MidwifeDashboard() {
       } else {
         setAssignedDistrict(null);
       }
+
+      const assignedIds = getAssignedBarangayIds(user);
+      const { data: barangayData, error: assignedBarangayError } =
+        await supabase
+          .from("barangays")
+          .select("id, name, district_id")
+          .in("id", assignedIds)
+          .eq("district_id", user.district_id)
+          .order("name", { ascending: true });
+
+      if (assignedBarangayError) throw assignedBarangayError;
+
+      const verifiedIds = new Set(
+        (barangayData || []).map((barangay) => String(barangay.id)),
+      );
+      const missingIds = assignedIds.filter((id) => !verifiedIds.has(id));
+      if (!barangayData?.length || missingIds.length) {
+        throw new Error(
+          "One or more assigned barangays could not be verified in your district. Please sign in again or contact the CHO administrator.",
+        );
+      }
+      setAssignedBarangays(barangayData);
 
       /*
        * STEP 1:
@@ -887,38 +979,22 @@ function MidwifeDashboard() {
 
       /*
        * STEP 4:
-       * Scope pregnancy records to the midwife's assigned area.
-       *
-       * If a barangay is assigned, use that barangay.
-       * Otherwise, if a district is assigned, use that district.
-       * If neither is assigned, return no pregnancy records.
+       * Midwife pregnancy records are restricted to her assigned barangays.
+       * Do not broaden the scope to the whole district.
        */
-      if (user.district_id != null) {
-        combined = combined.filter((pregnancy) => {
-          const districtId =
-            pregnancy.resident?.households?.local_areas?.barangays?.district_id;
-          return (
-            districtId != null &&
-            String(districtId) === String(user.district_id)
-          );
-        });
-      } else if (user.barangay_id != null) {
-        combined = combined.filter((pregnancy) => {
-          const barangayId =
-            pregnancy.resident?.households?.local_areas?.barangays?.id;
-          return (
-            barangayId != null &&
-            String(barangayId) === String(user.barangay_id)
-          );
-        });
-      } else {
-        combined = [];
-      }
+      const assignedBarangaySet = new Set(assignedIds);
+      combined = combined.filter((pregnancy) => {
+        const barangay = pregnancy.resident?.households?.local_areas?.barangays;
+        return (
+          assignedBarangaySet.has(String(barangay?.id ?? "")) &&
+          String(barangay?.district_id ?? "") === String(user.district_id)
+        );
+      });
 
       setPregnancies(combined);
 
       // BHW home visits are separate from ANC clinical check-ups.
-      // Fetch only pregnancies within the midwife's authorized district.
+      // Fetch only pregnancies already restricted to the Midwife's barangay.
       const scopedPregnancyIds = combined
         .map((pregnancy) => pregnancy.id)
         .filter(Boolean);
@@ -952,58 +1028,46 @@ function MidwifeDashboard() {
 
       /*
        * STEP 5:
-       * Load all registered BNS/BHW workers assigned to barangays in this
-       * midwife's district. BNS and BHW workers register their own accounts,
-       * so account creator/ownership is not used to determine district scope.
+       * Load BNS/BHW workers assigned to any of this Midwife's barangays.
+       * Worker account ownership/creator is not used as the scope.
        */
-      let districtBarangayIds = [];
       let workers = [];
 
-      if (user.district_id != null) {
-        const { data: districtBarangays, error: barangayError } = await supabase
-          .from("barangays")
-          .select("id")
-          .eq("district_id", user.district_id);
+      const { data: barangayWorkers, error: workersError } = await supabase
+        .from("users")
+        .select("id, role, barangay_id, district_id, is_active, is_retired")
+        .in("role", ["bns", "bhw"])
+        .eq("district_id", user.district_id)
+        .in("barangay_id", assignedIds);
 
-        if (barangayError) throw barangayError;
-
-        districtBarangayIds = (districtBarangays || []).map(
-          (barangay) => barangay.id,
-        );
-      }
-
-      if (districtBarangayIds.length > 0) {
-        const { data: districtWorkers, error: workersError } = await supabase
-          .from("users")
-          .select("id, role, barangay_id, is_active, is_retired")
-          .in("role", ["bns", "bhw"])
-          .in("barangay_id", districtBarangayIds);
-
-        if (workersError) throw workersError;
-        workers = districtWorkers || [];
-      }
+      if (workersError) throw workersError;
+      workers = (barangayWorkers || []).filter(
+        (worker) =>
+          assignedBarangaySet.has(String(worker.barangay_id)) &&
+          String(worker.district_id) === String(user.district_id),
+      );
 
       setWorkerCount(workers.filter((w) => w.is_retired === false).length);
 
       /*
        * STEP 6:
-       * Load BHW monthly reports for BHW workers whose barangays belong to
-       * this midwife's district. BNS monthly reports are stored separately.
+       * Load BHW monthly reports only for BHW workers assigned to this
+       * Midwife's barangay. BNS monthly reports are stored separately.
        */
-      const districtBhwIds = workers
+      const barangayBhwIds = workers
         .filter((worker) => worker.role === "bhw")
         .map((worker) => worker.id);
 
       let reports = [];
 
-      if (districtBhwIds.length > 0) {
+      if (barangayBhwIds.length > 0) {
         const reportData = [];
-        for (let offset = 0; offset < districtBhwIds.length; offset += 100) {
+        for (let offset = 0; offset < barangayBhwIds.length; offset += 100) {
           for (let page = 0; ; page += 500) {
             const { data, error } = await supabase
               .from("bhw_monthly_reports")
               .select("id, status, bhw_id")
-              .in("bhw_id", districtBhwIds.slice(offset, offset + 100))
+              .in("bhw_id", barangayBhwIds.slice(offset, offset + 100))
               .order("id", { ascending: true })
               .range(page, page + 499);
             if (error) throw error;
@@ -1041,17 +1105,15 @@ function MidwifeDashboard() {
         }
       });
 
-      // BNS reports carry their own barangay assignment.
+      // Count BNS reports only from the Midwife's assigned barangays.
       let bnsSubmitted = 0;
-      for (let offset = 0; offset < districtBarangayIds.length; offset += 100) {
-        const { count, error } = await supabase
-          .from("bns_child_monthly_reports")
-          .select("id", { count: "exact", head: true })
-          .in("barangay_id", districtBarangayIds.slice(offset, offset + 100))
-          .eq("status", "submitted");
-        if (error) throw error;
-        bnsSubmitted += count ?? 0;
-      }
+      const { count, error: bnsReportError } = await supabase
+        .from("bns_child_monthly_reports")
+        .select("id", { count: "exact", head: true })
+        .in("barangay_id", assignedIds)
+        .eq("status", "submitted");
+      if (bnsReportError) throw bnsReportError;
+      bnsSubmitted = count ?? 0;
       setBnsSubmittedCount(bnsSubmitted);
       setReportCounts(nextReportCounts);
       setLastUpdated(new Date());
@@ -1523,6 +1585,22 @@ function MidwifeDashboard() {
                       {loading
                         ? "Loading..."
                         : assignedDistrict?.name || "Not assigned"}
+                    </strong>
+                  </span>
+                </span>
+
+                <span className="inline-flex items-start gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5">
+                  <MapPin size={15} className="mt-0.5 shrink-0" />
+                  <span>
+                    Barangays:{" "}
+                    <strong className="font-semibold text-white">
+                      {loading
+                        ? "Loading..."
+                        : assignedBarangays.length
+                          ? assignedBarangays
+                              .map((barangay) => barangay.name)
+                              .join(", ")
+                          : "Not assigned"}
                     </strong>
                   </span>
                 </span>
@@ -3213,7 +3291,7 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
         if (!Array.isArray(data))
           throw new Error("Unexpected dashboard response.");
         await verifyDashboardAccount(user);
-        const eligible = await filterPostpartumRows(data);
+        const eligible = await filterPostpartumRows(data, user);
         if (!cancelled) setRows(eligible);
       } catch (err) {
         if (!cancelled)
@@ -3235,7 +3313,16 @@ function PostpartumDashboardPanel({ user, areaFilter = "all", refreshSignal }) {
       window.removeEventListener("offline", reload);
       window.removeEventListener("focus", reload);
     };
-  }, [user?.id, user?.role, user?.district_id, revision, refreshSignal]);
+  }, [
+    user?.id,
+    user?.role,
+    user?.district_id,
+    user?.barangay_id,
+    JSON.stringify(user?.barangay_ids || []),
+    JSON.stringify(user?.assigned_barangays || []),
+    revision,
+    refreshSignal,
+  ]);
   const scoped = rows.filter(
     (r) => areaFilter === "all" || String(r.area_id) === String(areaFilter),
   );

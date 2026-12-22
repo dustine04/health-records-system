@@ -10,6 +10,19 @@ import {
 import DashboardLayout from "../../components/DashboardLayout";
 import { supabase } from "../../lib/supabase";
 
+const getAssignedBarangayIds = (user) => {
+  const ids = [
+    ...(Array.isArray(user?.barangay_ids) ? user.barangay_ids : []),
+    ...(Array.isArray(user?.assigned_barangays)
+      ? user.assigned_barangays.map((item) =>
+          item && typeof item === "object" ? item.id : item,
+        )
+      : []),
+    ...(user?.barangay_id != null ? [user.barangay_id] : []),
+  ];
+  return [...new Set(ids.filter((id) => id != null).map(String))];
+};
+
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -139,20 +152,41 @@ export default function MidwifeOralHealthMonitoring({ user: userProp = null }) {
     }
   }, [userProp]);
 
-  // Load district-scoped residents, households, barangays, and Purok/Sitio options.
+  // Midwives are restricted to their assigned barangay; Nurses retain district scope.
   const loadResidents = useCallback(async () => {
-    if (!user?.district_id) {
+    const role = String(user?.role || "").toLowerCase();
+    const isMidwife = role === "midwife";
+    const isNurse = role === "nurse";
+    if (!user?.id || (!isMidwife && !isNurse)) {
       setResidents([]);
-      if (user?.id) throw new Error("Your account has no assigned district.");
-      return;
+      throw new Error("A valid Midwife or Nurse account is required.");
+    }
+    const assignedBarangayIds = isMidwife ? getAssignedBarangayIds(user) : [];
+    if (isMidwife && (!user?.district_id || assignedBarangayIds.length === 0)) {
+      setResidents([]);
+      setHouseholdOptions([]);
+      setBarangays([]);
+      setLocalAreas([]);
+      throw new Error(
+        "Your Midwife account has no active barangay assignments. Please sign in again or ask the administrator to check your assignments.",
+      );
+    }
+    if (isNurse && !user?.district_id) {
+      setResidents([]);
+      throw new Error("Your Nurse account has no assigned district.");
     }
 
     setResidentsLoading(true);
     try {
-      const { data: barangays, error: barangayError } = await supabase
+      let barangayQuery = supabase
         .from("barangays")
-        .select("id,name")
-        .eq("district_id", user.district_id);
+        .select("id,name,district_id");
+      barangayQuery = isMidwife
+        ? barangayQuery
+            .in("id", assignedBarangayIds)
+            .eq("district_id", user.district_id)
+        : barangayQuery.eq("district_id", user.district_id);
+      const { data: barangays, error: barangayError } = await barangayQuery;
       if (barangayError) throw barangayError;
 
       setBarangays(barangays || []);
@@ -285,17 +319,26 @@ export default function MidwifeOralHealthMonitoring({ user: userProp = null }) {
         );
       }
 
-      const [recordsResult] = await Promise.all([
-        supabase
+      const scopedResidents = await loadResidents();
+      const residentIds = (scopedResidents || []).map(
+        (resident) => resident.id,
+      );
+      if (!residentIds.length) {
+        setRecords([]);
+        return;
+      }
+      const recordRows = [];
+      for (let offset = 0; offset < residentIds.length; offset += 500) {
+        const { data, error: recordsError } = await supabase
           .from("oral_health_services")
           .select("*")
+          .in("resident_id", residentIds.slice(offset, offset + 500))
           .order("service_date", { ascending: false })
-          .order("id", { ascending: false })
-          .limit(500),
-        loadResidents(),
-      ]);
-      if (recordsResult.error) throw recordsResult.error;
-      setRecords(recordsResult.data || []);
+          .order("id", { ascending: false });
+        if (recordsError) throw recordsError;
+        recordRows.push(...(data || []));
+      }
+      setRecords(recordRows);
     } catch (e) {
       setRecords([]);
       setError(e?.message || "Unable to load oral-health records.");
@@ -388,6 +431,9 @@ export default function MidwifeOralHealthMonitoring({ user: userProp = null }) {
         );
         if (
           !selectedArea ||
+          !barangays.some(
+            (b) => String(b.id) === String(registration.barangay_id),
+          ) ||
           String(selectedArea.barangay_id) !== String(registration.barangay_id)
         ) {
           throw new Error(

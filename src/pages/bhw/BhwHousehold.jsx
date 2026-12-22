@@ -168,15 +168,16 @@ function isValidContactNumber(value) {
   return /^09[0-9]{9}$/.test(String(value ?? ""));
 }
 
-function ContactNumberField({ value, onChange }) {
+function ContactNumberField({ value, onChange, required = false }) {
   const phone = String(value ?? "");
   const invalid = phone !== "" && !isValidContactNumber(phone);
 
   return (
-    <FormField label="Contact Number">
+    <FormField label="Household Contact Number" required={required}>
       <input
         type="tel"
         name="contact_number"
+        required={required}
         value={phone}
         onChange={onChange}
         inputMode="numeric"
@@ -199,6 +200,46 @@ function ContactNumberField({ value, onChange }) {
         </span>
       </div>
     </FormField>
+  );
+}
+
+function Pagination({
+  currentPage,
+  totalPages,
+  totalItems,
+  pageSize,
+  onPageChange,
+}) {
+  if (totalItems <= pageSize) return null;
+  const start = (currentPage - 1) * pageSize + 1;
+  const end = Math.min(currentPage * pageSize, totalItems);
+  return (
+    <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <p className="text-xs text-gray-500 sm:text-sm">
+        Showing {start}–{end} of {totalItems} records
+      </p>
+      <div className="flex items-center justify-between gap-2 sm:justify-end">
+        <button
+          type="button"
+          onClick={() => onPageChange((page) => Math.max(1, page - 1))}
+          disabled={currentPage === 1}
+          className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <span className="min-w-[90px] text-center text-sm text-gray-600">
+          Page {currentPage} of {totalPages}
+        </span>
+        <button
+          type="button"
+          onClick={() => onPageChange((page) => Math.min(totalPages, page + 1))}
+          disabled={currentPage === totalPages}
+          className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Next
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -259,6 +300,9 @@ function BhwHousehold() {
   const [exporting, setExporting] = useState(false);
   const exportLock = useRef(false);
   const [search, setSearch] = useState("");
+  const PAGE_SIZE = 8;
+  const [householdPage, setHouseholdPage] = useState(1);
+  const [residentPage, setResidentPage] = useState(1);
 
   const [selectedHousehold, setSelectedHousehold] = useState(null);
 
@@ -959,9 +1003,12 @@ function BhwHousehold() {
       return;
     }
 
-    if (form.contact_number && !isValidContactNumber(form.contact_number)) {
+    if (
+      !form.contact_number?.trim() ||
+      !isValidContactNumber(form.contact_number)
+    ) {
       alert(
-        'Contact number must begin with "09" and contain exactly 11 digits.',
+        'Household contact number is required and must begin with "09" and contain exactly 11 digits.',
       );
       return;
     }
@@ -1369,6 +1416,22 @@ function BhwHousehold() {
   const visibleResidents = residents.filter(
     (r) => Boolean(r.is_archived) === showArchivedMembers,
   );
+  const residentTotalPages = Math.max(
+    1,
+    Math.ceil(visibleResidents.length / PAGE_SIZE),
+  );
+  const paginatedResidents = visibleResidents.slice(
+    (residentPage - 1) * PAGE_SIZE,
+    residentPage * PAGE_SIZE,
+  );
+  useEffect(
+    () => setResidentPage(1),
+    [selectedHousehold?.id, showArchivedMembers],
+  );
+  useEffect(
+    () => setResidentPage((page) => Math.min(page, residentTotalPages)),
+    [residentTotalPages],
+  );
 
   /* =====================================================
      FILTER HOUSEHOLDS
@@ -1384,6 +1447,19 @@ function BhwHousehold() {
       household.local_areas?.name?.toLowerCase().includes(searchText)
     );
   });
+  const householdTotalPages = Math.max(
+    1,
+    Math.ceil(filteredHouseholds.length / PAGE_SIZE),
+  );
+  const paginatedHouseholds = filteredHouseholds.slice(
+    (householdPage - 1) * PAGE_SIZE,
+    householdPage * PAGE_SIZE,
+  );
+  useEffect(() => setHouseholdPage(1), [search, showArchived]);
+  useEffect(
+    () => setHouseholdPage((page) => Math.min(page, householdTotalPages)),
+    [householdTotalPages],
+  );
 
   /* =====================================================
      DRAFT STATUS UI
@@ -1646,7 +1722,7 @@ function BhwHousehold() {
                 </thead>
 
                 <tbody className="divide-y divide-gray-100">
-                  {filteredHouseholds.map((household) => (
+                  {paginatedHouseholds.map((household) => (
                     <tr key={household.id} className="hover:bg-gray-50">
                       <td className="px-6 py-4 font-medium text-gray-800">
                         {household.household_code}
@@ -1746,6 +1822,15 @@ function BhwHousehold() {
             </div>
           )}
         </div>
+        {!loading && filteredHouseholds.length > 0 && (
+          <Pagination
+            currentPage={householdPage}
+            totalPages={householdTotalPages}
+            totalItems={filteredHouseholds.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setHouseholdPage}
+          />
+        )}
 
         {showPendingChanges && (
           <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-3">
@@ -2014,6 +2099,7 @@ function BhwHousehold() {
               <ContactNumberField
                 value={form.contact_number}
                 onChange={handleChange}
+                required
               />
 
               <FormField label="Address">
@@ -2244,7 +2330,7 @@ function BhwHousehold() {
                         </thead>
 
                         <tbody className="divide-y divide-gray-100">
-                          {visibleResidents.map((resident) => (
+                          {paginatedResidents.map((resident) => (
                             <tr key={resident.id} className="hover:bg-gray-50">
                               <td className="px-5 py-4">
                                 <div className="flex items-center gap-3">
@@ -2360,6 +2446,15 @@ function BhwHousehold() {
                         </tbody>
                       </table>
                     </div>
+                  )}
+                  {!residentsLoading && visibleResidents.length > 0 && (
+                    <Pagination
+                      currentPage={residentPage}
+                      totalPages={residentTotalPages}
+                      totalItems={visibleResidents.length}
+                      pageSize={PAGE_SIZE}
+                      onPageChange={setResidentPage}
+                    />
                   )}
                 </div>
               </div>

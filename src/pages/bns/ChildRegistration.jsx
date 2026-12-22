@@ -291,6 +291,9 @@ function ChildRegistration() {
   });
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const PAGE_SIZE = 8;
+  const [childrenPage, setChildrenPage] = useState(1);
+  const [pendingPage, setPendingPage] = useState(1);
 
   const [showModal, setShowModal] = useState(false);
   const [editingRecord, setEditingRecord] = useState(null);
@@ -1191,6 +1194,17 @@ function ChildRegistration() {
         return;
       }
       if (
+        householdMode === "new" &&
+        !/^09[0-9]{9}$/.test(
+          String(newHousehold.household_contact || "").trim(),
+        )
+      ) {
+        alert(
+          "Household contact number is required and must begin with 09 and contain exactly 11 digits.",
+        );
+        return;
+      }
+      if (
         (householdMode === "new" &&
           (!newHousehold.local_area_id ||
             !newHousehold.household_code.trim() ||
@@ -1600,6 +1614,36 @@ function ChildRegistration() {
     });
   }, [children, search, archiveTab]);
 
+  const childrenPageCount = Math.max(
+    1,
+    Math.ceil(filteredChildren.length / PAGE_SIZE),
+  );
+  const paginatedChildren = filteredChildren.slice(
+    (childrenPage - 1) * PAGE_SIZE,
+    childrenPage * PAGE_SIZE,
+  );
+  useEffect(() => {
+    setChildrenPage(1);
+  }, [search, archiveTab]);
+  useEffect(() => {
+    setChildrenPage((page) => Math.min(page, childrenPageCount));
+  }, [childrenPageCount]);
+
+  const pendingPageCount = Math.max(
+    1,
+    Math.ceil(pendingChanges.length / PAGE_SIZE),
+  );
+  const paginatedPendingChanges = pendingChanges.slice(
+    (pendingPage - 1) * PAGE_SIZE,
+    pendingPage * PAGE_SIZE,
+  );
+  useEffect(() => {
+    setPendingPage((page) => Math.min(page, pendingPageCount));
+  }, [pendingPageCount]);
+  useEffect(() => {
+    if (showPendingChanges) setPendingPage(1);
+  }, [showPendingChanges]);
+
   // =====================================================
   // AGE
   // =====================================================
@@ -1812,7 +1856,7 @@ function ChildRegistration() {
                 </thead>
 
                 <tbody className="divide-y divide-gray-100">
-                  {filteredChildren.map((child) => {
+                  {paginatedChildren.map((child) => {
                     const fullName = [
                       child.first_name,
                       child.middle_name,
@@ -1968,6 +2012,40 @@ function ChildRegistration() {
             </div>
           )}
         </div>
+        {!loading && filteredChildren.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3">
+            <p className="text-sm text-gray-600">
+              Showing {(childrenPage - 1) * PAGE_SIZE + 1}–
+              {Math.min(childrenPage * PAGE_SIZE, filteredChildren.length)} of{" "}
+              {filteredChildren.length} children
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setChildrenPage((page) => Math.max(1, page - 1))}
+                disabled={childrenPage === 1}
+                className="rounded-lg border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="min-w-[5rem] text-center text-sm text-gray-600">
+                Page {childrenPage} of {childrenPageCount}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setChildrenPage((page) =>
+                    Math.min(childrenPageCount, page + 1),
+                  )
+                }
+                disabled={childrenPage === childrenPageCount}
+                className="rounded-lg border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
 
         {showPendingChanges && (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6">
@@ -2010,7 +2088,7 @@ function ChildRegistration() {
                     No queued child registration changes on this device.
                   </p>
                 ) : (
-                  pendingChanges.map((item, index) => {
+                  paginatedPendingChanges.map((item, index) => {
                     const description = describePendingChange(item);
                     return (
                       <div
@@ -2040,6 +2118,42 @@ function ChildRegistration() {
                   })
                 )}
               </div>
+              {pendingChanges.length > PAGE_SIZE && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3">
+                  <p className="text-xs text-slate-500">
+                    Showing {(pendingPage - 1) * PAGE_SIZE + 1}–
+                    {Math.min(pendingPage * PAGE_SIZE, pendingChanges.length)}{" "}
+                    of {pendingChanges.length} pending changes
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingPage((page) => Math.max(1, page - 1))
+                      }
+                      disabled={pendingPage === 1}
+                      className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-xs text-slate-600">
+                      Page {pendingPage} of {pendingPageCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingPage((page) =>
+                          Math.min(pendingPageCount, page + 1),
+                        )
+                      }
+                      disabled={pendingPage === pendingPageCount}
+                      className="rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap justify-end gap-2 border-t p-4">
                 <button
                   type="button"
@@ -2269,6 +2383,27 @@ function ChildRegistration() {
                                     name={name}
                                     value={newHousehold[name] || ""}
                                     onChange={handleNewHouseholdChange}
+                                    required={name === "household_contact"}
+                                    type={
+                                      name === "household_contact"
+                                        ? "tel"
+                                        : "text"
+                                    }
+                                    inputMode={
+                                      name === "household_contact"
+                                        ? "numeric"
+                                        : undefined
+                                    }
+                                    maxLength={
+                                      name === "household_contact"
+                                        ? 11
+                                        : undefined
+                                    }
+                                    placeholder={
+                                      name === "household_contact"
+                                        ? "09XXXXXXXXX"
+                                        : ""
+                                    }
                                     className="w-full rounded-lg border p-2"
                                     pattern={
                                       name === "household_contact"
@@ -2276,6 +2411,12 @@ function ChildRegistration() {
                                         : undefined
                                     }
                                   />
+                                  {name === "household_contact" && (
+                                    <span className="mt-1 block text-xs text-gray-500">
+                                      Required for new households. Enter 11
+                                      digits starting with 09.
+                                    </span>
+                                  )}
                                 </label>
                               ))}
                             </div>

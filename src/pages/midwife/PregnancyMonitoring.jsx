@@ -88,7 +88,36 @@ const emptyAncForm = {
   visit_number: "",
   visit_date: today(),
 
+  // Additional BEmONC patient-identification and follow-up fields.
+  civil_status: "",
+  husband_name: "",
+  preeclampsia_repeat_bp: "",
+  preeclampsia_rest_minutes: "",
+  special_needs_assessment: "",
+  assessment_management_notes: "",
   emergency_signs: "",
+  // BEmONC/ANC form: first-visit obstetric and medical history.
+  age_at_menarche: "",
+  date_of_last_delivery: "",
+  prior_cesarean_section: false,
+  prior_instrumental_delivery: false,
+  prior_third_degree_tear: false,
+  prior_heavy_bleeding_delivery: false,
+  prior_convulsions: false,
+  prior_stillbirth_or_neonatal_death: "",
+  past_medical_conditions: "",
+  quick_check_convulsing: false,
+  quick_check_looks_ill: false,
+  quick_check_unconscious: false,
+  quick_check_severe_pallor: false,
+  quick_check_difficult_breathing: false,
+  quick_check_cold_skin_weak_pulse: false,
+  quick_check_in_labor: false,
+  quick_check_delivery_imminent: false,
+  quick_check_epigastric_pain: false,
+  preeclampsia_severe_headache: false,
+  preeclampsia_blurred_vision: false,
+  preeclampsia_epigastric_pain: false,
   respiratory_rate: "",
   systolic_bp: "",
   diastolic_bp: "",
@@ -200,6 +229,28 @@ const numberFields = [
 ];
 
 const booleanLabels = {
+  prior_cesarean_section: "Previous cesarean section",
+  preeclampsia_bp_rechecked: "Blood pressure repeated after rest",
+  anemia_rr_over_30: "Respiratory rate more than 30/minute",
+  special_needs_identified: "Special needs identified",
+  prior_instrumental_delivery: "Previous instrumental delivery",
+  prior_third_degree_tear: "Previous third-degree tear",
+  prior_heavy_bleeding_delivery:
+    "Heavy bleeding during/after previous delivery",
+  prior_convulsions: "Convulsions during previous pregnancy/delivery",
+  quick_check_convulsing: "Convulsing",
+  quick_check_looks_ill: "Looking very ill",
+  quick_check_unconscious: "Unconscious",
+  quick_check_severe_pallor: "Severe pallor",
+  quick_check_difficult_breathing:
+    "Very difficult breathing / central cyanosis",
+  quick_check_cold_skin_weak_pulse: "Cold, moist skin / weak or fast pulse",
+  quick_check_in_labor: "In labor",
+  quick_check_delivery_imminent: "Delivery is imminent",
+  quick_check_epigastric_pain: "Severe epigastric pain",
+  preeclampsia_severe_headache: "Severe headache (pre-eclampsia check)",
+  preeclampsia_blurred_vision: "Blurred vision (pre-eclampsia check)",
+  preeclampsia_epigastric_pain: "Epigastric pain (pre-eclampsia check)",
   vaginal_bleeding: "Vaginal Bleeding",
   severe_headache: "Severe Headache",
   blurred_vision: "Blurred Vision",
@@ -230,11 +281,26 @@ const booleanLabels = {
 };
 
 /*
- * These fields are displayed separately in the form but stored
- * together in the single overall_assessment database column.
+ * Assessment note fields are stored as labeled sections in overall_assessment.
+ * Birth Plan is retained here only for legacy parsing; new saves use its own
+ * pregnant_woman_visits.birth_plan column.
  */
 const textAreaFields = [
+  ["preeclampsia_repeat_bp", "Repeat Blood Pressure After Rest"],
+  ["preeclampsia_rest_minutes", "Rest Duration Before Repeat BP (minutes)"],
+  ["special_needs_assessment", "Special Needs Assessment (H1-H4)"],
+  ["assessment_management_notes", "Assessment and Management Notes"],
   ["emergency_signs", "Emergency Signs"],
+  ["age_at_menarche", "Age at Menarche"],
+  ["date_of_last_delivery", "Date of Last Delivery"],
+  [
+    "prior_stillbirth_or_neonatal_death",
+    "Previous Stillbirths / Neonatal Deaths (specify)",
+  ],
+  [
+    "past_medical_conditions",
+    "Past Medical Conditions (DM, HPN, TB, asthma, heart conditions; write NONE if none)",
+  ],
   ["birth_plan", "Birth Plan"],
   ["concerns", "Concerns"],
   ["current_medical_condition", "Current Medical Condition"],
@@ -252,7 +318,32 @@ const textAreaFields = [
   ["management_advice", "Management / Management Advice"],
 ];
 
-const assessmentFieldNames = new Set(textAreaFields.map(([field]) => field));
+const ancChecklistFields = [
+  "preeclampsia_bp_rechecked",
+  "anemia_rr_over_30",
+  "special_needs_identified",
+  "prior_cesarean_section",
+  "prior_instrumental_delivery",
+  "prior_third_degree_tear",
+  "prior_heavy_bleeding_delivery",
+  "prior_convulsions",
+  "quick_check_convulsing",
+  "quick_check_looks_ill",
+  "quick_check_unconscious",
+  "quick_check_severe_pallor",
+  "quick_check_difficult_breathing",
+  "quick_check_cold_skin_weak_pulse",
+  "quick_check_in_labor",
+  "quick_check_delivery_imminent",
+  "quick_check_epigastric_pain",
+  "preeclampsia_severe_headache",
+  "preeclampsia_blurred_vision",
+  "preeclampsia_epigastric_pain",
+];
+const assessmentFieldNames = new Set([
+  ...textAreaFields.map(([field]) => field),
+  ...ancChecklistFields,
+]);
 
 const maternalAssessmentFieldNames = new Set([
   "maternal_assessment_id",
@@ -477,19 +568,29 @@ const assessmentTemplates = [
 ];
 
 /*
- * Save a readable, labeled record into overall_assessment.
- * The labels allow the form to reconstruct the individual fields.
+ * Save assessment notes as a readable, labeled record in overall_assessment.
+ * Birth Plan is deliberately excluded and saved in its dedicated column.
  */
 const buildOverallAssessment = (form) => {
-  return textAreaFields
-    .map(([field, label]) => ({
-      field,
-      label,
-      value: String(form[field] ?? "").trim(),
-    }))
-    .filter((item) => item.value)
-    .map((item) => `[${item.label}]\n${item.value}`)
-    .join("\n\n");
+  return (
+    textAreaFields
+      // Birth Plan is now saved in its own pregnant_woman_visits column.
+      // Keep it out of overall_assessment for all new and updated records.
+      .filter(([field]) => field !== "birth_plan")
+      .map(([field, label]) => ({
+        field,
+        label,
+        value: String(form[field] ?? "").trim(),
+      }))
+      .filter((item) => item.value)
+      .map((item) => `[${item.label}]\n${item.value}`)
+      .concat(
+        ancChecklistFields
+          .filter((field) => form[field] === true)
+          .map((field) => `[${booleanLabels[field]}]\nYes`),
+      )
+      .join("\n\n")
+  );
 };
 
 /*
@@ -498,36 +599,80 @@ const buildOverallAssessment = (form) => {
  */
 const parseOverallAssessment = (savedText) => {
   const result = {};
+  const text = String(savedText ?? "").trim();
+  let recognizedSections = 0;
 
   textAreaFields.forEach(([field]) => {
     result[field] = "";
   });
 
-  if (!savedText) return result;
+  // Empty assessment: return the initialized fields without parsing.
+  if (!text) return result;
 
-  const text = String(savedText);
-  let recognizedSections = 0;
+  // Rebuild the separately displayed text fields from their saved labels.
+  const sections = text.split(/\n\n(?=\[[^\]]+\]\n)/);
+  const sectionValues = new Map();
+
+  sections.forEach((section) => {
+    const match = section.match(/^\[([^\]]+)\]\n([\s\S]*)$/);
+    if (match) sectionValues.set(match[1], match[2].trim());
+  });
 
   textAreaFields.forEach(([field, label]) => {
-    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-    const expression = new RegExp(
-      `(?:^|\\n\\n)\\[${escapedLabel}\\]\\n([\\s\\S]*?)(?=\\n\\n\\[[^\\]]+\\]\\n|$)`,
-    );
-
-    const match = text.match(expression);
-
-    if (match) {
-      result[field] = match[1].trim();
+    const value = sectionValues.get(label);
+    if (value !== undefined) {
+      result[field] = value;
       recognizedSections += 1;
     }
   });
 
+  // Backward compatibility: older ANC rows stored Birth Plan as a labeled
+  // section inside overall_assessment. Load it into the dedicated form field.
+  const legacyBirthPlan = sectionValues.get("Birth Plan");
+  if (legacyBirthPlan !== undefined) {
+    result.birth_plan = legacyBirthPlan;
+    recognizedSections += 1;
+  }
+
+  ancChecklistFields.forEach((field) => {
+    const value = sectionValues.get(booleanLabels[field]);
+    if (value !== undefined) {
+      result[field] = value.toLowerCase() === "yes";
+      recognizedSections += 1;
+    }
+  });
+
+  // Preserve older records that were saved as unstructured plain text.
   if (recognizedSections === 0) {
     result.overall_assessment = text;
   }
 
   return result;
+};
+
+/*
+ * Convert the stored labeled assessment text into compact display entries.
+ * Older plain-text records remain visible as a single "Overall Assessment".
+ */
+const getAssessmentDisplayEntries = (savedText) => {
+  if (!savedText) return [];
+  const parsed = parseOverallAssessment(savedText);
+  const entries = textAreaFields
+    .map(([field, label]) => ({
+      field,
+      label,
+      value: String(parsed[field] || "").trim(),
+    }))
+    .filter((item) => item.value);
+
+  if (entries.length) return entries;
+  return [
+    {
+      field: "legacy",
+      label: "Overall Assessment",
+      value: String(savedText).trim(),
+    },
+  ];
 };
 
 const statusOptions = [
@@ -682,6 +827,33 @@ const fullName = (person) => {
     .join(" ");
 };
 
+// Resolve all active barangay assignments returned by the login session.
+// Keep barangay_id as a backward-compatible fallback for older sessions.
+const getAssignedBarangayIds = (sessionUser) => {
+  const ids = new Set();
+  const addId = (value) => {
+    if (value !== null && value !== undefined && String(value).trim() !== "") {
+      ids.add(String(value));
+    }
+  };
+
+  (Array.isArray(sessionUser?.barangay_ids)
+    ? sessionUser.barangay_ids
+    : []
+  ).forEach((item) =>
+    addId(typeof item === "object" ? (item?.id ?? item?.barangay_id) : item),
+  );
+  (Array.isArray(sessionUser?.assigned_barangays)
+    ? sessionUser.assigned_barangays
+    : []
+  ).forEach((item) =>
+    addId(typeof item === "object" ? (item?.id ?? item?.barangay_id) : item),
+  );
+
+  if (ids.size === 0) addId(sessionUser?.barangay_id);
+  return ids;
+};
+
 /* =========================================================
    AUDIT LOGGING — do not include clinical values or notes
 ========================================================= */
@@ -737,7 +909,23 @@ export default function PregnancyMonitoring() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [phase, setPhase] = useState("all");
+  const PAGE_SIZE = 8;
+  const [pregnancyPage, setPregnancyPage] = useState(1);
+  const [nursePage, setNursePage] = useState(1);
+  const [homeVisitPage, setHomeVisitPage] = useState(1);
+  const [ancVisitPage, setAncVisitPage] = useState(1);
+  const [referralPage, setReferralPage] = useState(1);
   const [selectedPregnancy, setSelectedPregnancy] = useState(null);
+
+  const [pregnancyView, setPregnancyView] = useState("records");
+  const [monitorFromDate, setMonitorFromDate] = useState(
+    `${today().slice(0, 7)}-01`,
+  );
+  const [monitorToDate, setMonitorToDate] = useState(today());
+  const [monitorBarangay, setMonitorBarangay] = useState("all");
+  const [monitorCounts, setMonitorCounts] = useState({ rows: [], total: 0 });
+  const [monitorLoading, setMonitorLoading] = useState(false);
+  const [monitorError, setMonitorError] = useState("");
 
   const [homeVisits, setHomeVisits] = useState([]);
   const [ancVisits, setAncVisits] = useState([]);
@@ -749,6 +937,7 @@ export default function PregnancyMonitoring() {
   const [intake, setIntake] = useState(null);
   const [intakeRefresh, setIntakeRefresh] = useState(0);
   const [ancForm, setAncForm] = useState(emptyAncForm);
+  const [editPatientProfile, setEditPatientProfile] = useState(false);
 
   const [referralModal, setReferralModal] = useState(false);
   const [selectedReferral, setSelectedReferral] = useState(null);
@@ -1032,21 +1221,56 @@ export default function PregnancyMonitoring() {
     try {
       setLoading(true);
 
-      if (!navigator.onLine) {
-        const cached = await getPregnancyCache(user, "pregnancies");
-        setPregnancies(visiblePregnancies(cached));
-        setOfflineNotice(
-          cached
-            ? "Showing cached pregnancy records."
-            : "No cached records. Open this page online first.",
-        );
-        return;
-      }
-      // Midwives and Nurses have full monitoring permissions within their district.
       const role = String(user?.role || "").toLowerCase();
       const isMidwife = role === "midwife";
       const isNurse = role === "nurse";
+      const assignedBarangayIds = isMidwife
+        ? getAssignedBarangayIds(user)
+        : new Set();
+      const districtId = user?.district_id;
 
+      // A Midwife must have an explicit barangay assignment. A district
+      // assignment alone must never broaden her access to other barangays.
+      if (
+        !user?.id ||
+        (isMidwife && assignedBarangayIds.size === 0) ||
+        (isNurse && districtId == null)
+      ) {
+        setPregnancies([]);
+        setHomeVisits([]);
+        setOfflineNotice(
+          isMidwife
+            ? "No barangay is assigned to this Midwife account. Ask the administrator to assign a barangay."
+            : "No district is assigned to this Nurse account.",
+        );
+        return;
+      }
+
+      const isInUserScope = (pregnancy) => {
+        const barangay =
+          pregnancy?.resident?.households?.local_areas?.barangays;
+        if (isMidwife) {
+          return (
+            barangay?.id != null && assignedBarangayIds.has(String(barangay.id))
+          );
+        }
+        return (
+          barangay?.district_id != null &&
+          String(barangay.district_id) === String(districtId)
+        );
+      };
+
+      if (!navigator.onLine) {
+        const cached = await getPregnancyCache(user, "pregnancies");
+        const scopedCache = visiblePregnancies(cached).filter(isInUserScope);
+        setPregnancies(scopedCache);
+        setOfflineNotice(
+          scopedCache.length
+            ? "Showing cached records within your authorized area."
+            : "No cached records are available for your assigned area. Open this page online first.",
+        );
+        return;
+      }
       if (!user?.id || (!isMidwife && !isNurse)) {
         setPregnancies([]);
         console.error(
@@ -1060,12 +1284,12 @@ export default function PregnancyMonitoring() {
         return;
       }
 
-      // District-wide monitoring for both Midwife and authorized Nurse.
-      // Barangay is a fallback only when the Midwife has no district.
-      const barangayId = isMidwife ? user.barangay_id : null;
-      const districtId = user.district_id;
-
-      if (!districtId && !barangayId) {
+      // Midwives are scoped to every explicitly assigned barangay;
+      // authorized Nurses remain district-scoped. These scopes are distinct.
+      if (
+        (isMidwife && assignedBarangayIds.size === 0) ||
+        (isNurse && districtId == null)
+      ) {
         setPregnancies([]);
         console.warn(
           `This ${isNurse ? "Nurse" : "Midwife"} has no assigned district${isNurse ? "" : " or barangay"}. Assign a location to display pregnancy records.`,
@@ -1149,31 +1373,9 @@ export default function PregnancyMonitoring() {
         resident: residentMap[String(pregnancy.resident_id)] || null,
       }));
 
-      /*
-       * Match Midwife Dashboard notification scope: district first.
-       * An authorized Nurse remains strictly district-scoped.
-       */
-      if (districtId != null) {
-        combined = combined.filter((pregnancy) => {
-          const residentDistrictId =
-            pregnancy.resident?.households?.local_areas?.barangays?.district_id;
-          return (
-            residentDistrictId != null &&
-            String(residentDistrictId) === String(districtId)
-          );
-        });
-      } else if (isMidwife && barangayId != null) {
-        combined = combined.filter((pregnancy) => {
-          const residentBarangayId =
-            pregnancy.resident?.households?.local_areas?.barangays?.id;
-          return (
-            residentBarangayId != null &&
-            String(residentBarangayId) === String(barangayId)
-          );
-        });
-      } else {
-        combined = [];
-      }
+      // Apply role-specific scope before loading related visits.
+      // Midwife: any assigned barangay. Nurse: authorized district.
+      combined = combined.filter(isInUserScope);
 
       // Only fetch ANC data for pregnancies visible to this Midwife.
       const pregnancyIds = combined.map((item) => item.id).filter(Boolean);
@@ -1214,16 +1416,140 @@ export default function PregnancyMonitoring() {
     } catch (error) {
       console.error("Error loading pregnancies:", error);
       const cached = user ? await getPregnancyCache(user, "pregnancies") : null;
-      setPregnancies(visiblePregnancies(cached));
+      const role = String(user?.role || "").toLowerCase();
+      const cachedScoped = visiblePregnancies(cached).filter((pregnancy) => {
+        const barangay =
+          pregnancy?.resident?.households?.local_areas?.barangays;
+        if (role === "midwife") {
+          const assignedIds = getAssignedBarangayIds(user);
+          return barangay?.id != null && assignedIds.has(String(barangay.id));
+        }
+        if (role === "nurse") {
+          return (
+            user?.district_id != null &&
+            barangay?.district_id != null &&
+            String(barangay.district_id) === String(user.district_id)
+          );
+        }
+        return false;
+      });
+      setPregnancies(cachedScoped);
       setOfflineNotice(
-        cached
-          ? "Network unavailable; showing cached records."
-          : error.message || "Failed to load pregnancy records.",
+        cachedScoped.length
+          ? "Network unavailable; showing cached records within your authorized area."
+          : error.message ||
+              "No cached records are available for your authorized area.",
       );
     } finally {
       setLoading(false);
     }
   };
+
+  const loadPregnancyMonitoringCounts = useCallback(async () => {
+    setMonitorError("");
+    setMonitorCounts({ rows: [], total: 0 });
+    if (!navigator.onLine) {
+      setMonitorError("Connect to the internet to retrieve monitoring counts.");
+      return;
+    }
+    if (!monitorFromDate || !monitorToDate || monitorFromDate > monitorToDate) {
+      setMonitorError("Please select a valid date range.");
+      return;
+    }
+
+    const areaMap = new Map();
+    const pregnancyAreaMap = new Map();
+    pregnancies.forEach((pregnancy) => {
+      const localArea = pregnancy?.resident?.households?.local_areas;
+      const barangay = localArea?.barangays;
+      if (!pregnancy?.id || localArea?.id == null || barangay?.id == null)
+        return;
+      if (
+        monitorBarangay !== "all" &&
+        String(barangay.id) !== String(monitorBarangay)
+      )
+        return;
+      const areaId = String(localArea.id);
+      if (!areaMap.has(areaId)) {
+        areaMap.set(areaId, {
+          id: areaId,
+          name: localArea.name || "Unnamed local area",
+          barangayName: barangay.name || "Unnamed barangay",
+          monitoredIds: new Set(),
+        });
+      }
+      pregnancyAreaMap.set(String(pregnancy.id), {
+        areaId,
+        residentId: String(
+          pregnancy.resident_id || pregnancy.resident?.id || pregnancy.id,
+        ),
+      });
+    });
+
+    const pregnancyIds = [...pregnancyAreaMap.keys()];
+    setMonitorLoading(true);
+    try {
+      for (let offset = 0; offset < pregnancyIds.length; offset += 100) {
+        const batch = pregnancyIds.slice(offset, offset + 100);
+        const [ancResult, homeResult] = await Promise.all([
+          supabase
+            .from("pregnant_woman_visits")
+            .select("pregnant_woman_id,visit_date")
+            .in("pregnant_woman_id", batch)
+            .gte("visit_date", monitorFromDate)
+            .lte("visit_date", monitorToDate),
+          supabase
+            .from("pregnant_woman_home_visits")
+            .select("pregnant_woman_id,visit_date")
+            .in("pregnant_woman_id", batch)
+            .gte("visit_date", monitorFromDate)
+            .lte("visit_date", monitorToDate),
+        ]);
+        if (ancResult.error) throw ancResult.error;
+        if (homeResult.error) throw homeResult.error;
+        [...(ancResult.data || []), ...(homeResult.data || [])].forEach(
+          (visit) => {
+            const pregnancyId = String(visit.pregnant_woman_id || "");
+            const mapping = pregnancyAreaMap.get(pregnancyId);
+            const area = mapping ? areaMap.get(mapping.areaId) : null;
+            if (area) area.monitoredIds.add(mapping.residentId);
+          },
+        );
+      }
+      const rows = [...areaMap.values()]
+        .sort(
+          (a, b) =>
+            a.barangayName.localeCompare(b.barangayName) ||
+            a.name.localeCompare(b.name),
+        )
+        .map((area) => ({
+          id: area.id,
+          name: area.name,
+          barangayName: area.barangayName,
+          count: area.monitoredIds.size,
+        }));
+      setMonitorCounts({
+        rows,
+        total: rows.reduce((sum, row) => sum + row.count, 0),
+      });
+    } catch (error) {
+      setMonitorError(
+        error.message || "Unable to load pregnancy monitoring counts.",
+      );
+    } finally {
+      setMonitorLoading(false);
+    }
+  }, [pregnancies, monitorFromDate, monitorToDate, monitorBarangay]);
+
+  // Load the local-area tracker automatically when its tab is opened.
+  // The `loading` guard prevents an early query against an empty pregnancy
+  // list while the main pregnancy directory is still being fetched.
+  // Changes to the date range, barangay, or pregnancy records recreate the
+  // callback and automatically refresh the displayed counts.
+  useEffect(() => {
+    if (pregnancyView !== "tracker" || loading || !user?.id) return;
+    loadPregnancyMonitoringCounts();
+  }, [pregnancyView, loading, user?.id, loadPregnancyMonitoringCounts]);
 
   const loadSmsLogs = useCallback(async () => {
     if (!user?.id || !navigator.onLine) return;
@@ -1374,6 +1700,80 @@ export default function PregnancyMonitoring() {
     });
   }, [pregnancies, search, phase]);
 
+  const paginatedPregnancies = useMemo(
+    () =>
+      filteredPregnancies.slice(
+        (pregnancyPage - 1) * PAGE_SIZE,
+        pregnancyPage * PAGE_SIZE,
+      ),
+    [filteredPregnancies, pregnancyPage],
+  );
+  const paginatedNurses = useMemo(
+    () => nurses.slice((nursePage - 1) * PAGE_SIZE, nursePage * PAGE_SIZE),
+    [nurses, nursePage],
+  );
+  const paginatedHomeVisits = useMemo(
+    () =>
+      homeVisits.slice(
+        (homeVisitPage - 1) * PAGE_SIZE,
+        homeVisitPage * PAGE_SIZE,
+      ),
+    [homeVisits, homeVisitPage],
+  );
+  const paginatedAncVisits = useMemo(
+    () =>
+      ancVisits.slice((ancVisitPage - 1) * PAGE_SIZE, ancVisitPage * PAGE_SIZE),
+    [ancVisits, ancVisitPage],
+  );
+  const paginatedReferrals = useMemo(
+    () =>
+      referrals.slice((referralPage - 1) * PAGE_SIZE, referralPage * PAGE_SIZE),
+    [referrals, referralPage],
+  );
+
+  useEffect(() => {
+    setPregnancyPage(1);
+  }, [search, phase]);
+
+  useEffect(() => {
+    setPregnancyPage((page) =>
+      Math.min(
+        page,
+        Math.max(1, Math.ceil(filteredPregnancies.length / PAGE_SIZE)),
+      ),
+    );
+  }, [filteredPregnancies.length]);
+
+  useEffect(() => {
+    setNursePage((page) =>
+      Math.min(page, Math.max(1, Math.ceil(nurses.length / PAGE_SIZE))),
+    );
+  }, [nurses.length]);
+
+  useEffect(() => {
+    setHomeVisitPage(1);
+    setAncVisitPage(1);
+    setReferralPage(1);
+  }, [selectedPregnancy?.id]);
+
+  useEffect(() => {
+    setHomeVisitPage((page) =>
+      Math.min(page, Math.max(1, Math.ceil(homeVisits.length / PAGE_SIZE))),
+    );
+  }, [homeVisits.length]);
+
+  useEffect(() => {
+    setAncVisitPage((page) =>
+      Math.min(page, Math.max(1, Math.ceil(ancVisits.length / PAGE_SIZE))),
+    );
+  }, [ancVisits.length]);
+
+  useEffect(() => {
+    setReferralPage((page) =>
+      Math.min(page, Math.max(1, Math.ceil(referrals.length / PAGE_SIZE))),
+    );
+  }, [referrals.length]);
+
   const statistics = useMemo(() => {
     const active = pregnancies.filter((item) =>
       ["active", "for_review", "high_risk", "referred"].includes(
@@ -1431,6 +1831,24 @@ export default function PregnancyMonitoring() {
 
   const openPregnancy = async (pregnancy) => {
     try {
+      const assignedBarangay =
+        pregnancy?.resident?.households?.local_areas?.barangays;
+      const role = String(user?.role || "").toLowerCase();
+      const assignedBarangayIds =
+        role === "midwife" ? getAssignedBarangayIds(user) : new Set();
+      const inScope =
+        role === "midwife"
+          ? assignedBarangay?.id != null &&
+            assignedBarangayIds.has(String(assignedBarangay.id))
+          : role === "nurse" &&
+            user?.district_id != null &&
+            assignedBarangay?.district_id != null &&
+            String(assignedBarangay.district_id) === String(user.district_id) &&
+            hasNurseAuthorization;
+      if (!inScope)
+        throw new Error(
+          "This pregnancy is outside your authorized monitoring area.",
+        );
       if (!monitorable(pregnancy))
         throw new Error("Pregnancy is archived or unavailable.");
       if (navigator.onLine) await verifyMonitorable(pregnancy.id);
@@ -1708,9 +2126,14 @@ export default function PregnancyMonitoring() {
     );
 
     setEditingAnc(null);
+    setEditPatientProfile(
+      !selectedPregnancy?.civil_status || !selectedPregnancy?.husband_name,
+    );
     const initialForm = {
       ...emptyAncForm,
       ...row.vitals,
+      civil_status: selectedPregnancy?.civil_status || "",
+      husband_name: selectedPregnancy?.husband_name || "",
       visit_number: getNextVisitNumber(),
       visit_date: visitDate,
       gestational_age_weeks:
@@ -1733,10 +2156,17 @@ export default function PregnancyMonitoring() {
     setIntake(null);
     setEditingAnc(visit);
 
-    const form = { ...emptyAncForm };
+    setEditPatientProfile(false);
+    const form = {
+      ...emptyAncForm,
+      civil_status: selectedPregnancy?.civil_status || "",
+      husband_name: selectedPregnancy?.husband_name || "",
+    };
 
     Object.keys(form).forEach((key) => {
       if (
+        key !== "civil_status" &&
+        key !== "husband_name" &&
         !assessmentFieldNames.has(key) &&
         !maternalAssessmentFieldNames.has(key) &&
         visit[key] !== undefined &&
@@ -1916,6 +2346,59 @@ export default function PregnancyMonitoring() {
       if (navigator.onLine) await verifyMonitorable(selectedPregnancy.id);
       setSaving(true);
 
+      // Civil status and husband/partner name belong to the pregnancy profile,
+      // not to each ANC visit. Only persist non-empty values when first entered
+      // or when the Midwife explicitly enables profile editing.
+      const profilePayload = {};
+      const nextCivilStatus = String(ancForm.civil_status || "").trim();
+      const nextHusbandName = String(ancForm.husband_name || "").trim();
+      if (
+        nextCivilStatus &&
+        nextCivilStatus !== String(selectedPregnancy.civil_status || "").trim()
+      )
+        profilePayload.civil_status = nextCivilStatus;
+      if (
+        nextHusbandName &&
+        nextHusbandName !== String(selectedPregnancy.husband_name || "").trim()
+      )
+        profilePayload.husband_name = nextHusbandName;
+
+      if (Object.keys(profilePayload).length) {
+        if (navigator.onLine) {
+          const { data: updatedProfile, error: profileError } = await supabase
+            .from("pregnant_women")
+            .update({ ...profilePayload, updated_at: new Date().toISOString() })
+            .eq("id", selectedPregnancy.id)
+            .select("id, civil_status, husband_name")
+            .single();
+          if (profileError) throw profileError;
+          if (!updatedProfile?.id)
+            throw new Error("Patient identification details were not saved.");
+          const mergedProfile = { ...selectedPregnancy, ...updatedProfile };
+          setSelectedPregnancy(mergedProfile);
+          setPregnancies((previous) =>
+            previous.map((item) =>
+              String(item.id) === String(selectedPregnancy.id)
+                ? { ...item, ...updatedProfile }
+                : item,
+            ),
+          );
+        } else {
+          await queueClinicalOffline(
+            "pregnant_women",
+            "update",
+            selectedPregnancy.id,
+            selectedPregnancy.id,
+            { ...profilePayload, updated_at: new Date().toISOString() },
+            "Update patient identification details",
+          );
+          setSelectedPregnancy((previous) => ({
+            ...previous,
+            ...profilePayload,
+          }));
+        }
+      }
+
       const payload = {
         pregnant_woman_id: selectedPregnancy.id,
       };
@@ -1926,6 +2409,8 @@ export default function PregnancyMonitoring() {
          * They are combined into overall_assessment below.
          */
         if (
+          field === "civil_status" ||
+          field === "husband_name" ||
           assessmentFieldNames.has(field) ||
           maternalAssessmentFieldNames.has(field)
         )
@@ -1949,6 +2434,10 @@ export default function PregnancyMonitoring() {
 
       const assessmentText = buildOverallAssessment(ancForm);
       payload.overall_assessment = assessmentText || null;
+
+      // Store Birth Plan as a dedicated database field, not inside
+      // overall_assessment. This payload is also used by the offline queue.
+      payload.birth_plan = String(ancForm.birth_plan ?? "").trim() || null;
 
       if (!editingAnc) {
         payload.created_by = user?.id;
@@ -2093,8 +2582,9 @@ export default function PregnancyMonitoring() {
       setIntakeRefresh((n) => n + 1);
       setAncModal(false);
       setEditingAnc(null);
+      setEditPatientProfile(false);
 
-      await openPregnancy(selectedPregnancy);
+      await openPregnancy({ ...selectedPregnancy, ...profilePayload });
       await loadPregnancies();
 
       alert(
@@ -2327,6 +2817,9 @@ export default function PregnancyMonitoring() {
       delivery_gestational_age_weeks: "",
       delivery_complications: "",
       delivery_remarks: "",
+      breastfeeding_initiated: false,
+      breastfeeding_initiation_datetime: "",
+      breastfeeding_initiation_type: "",
       birth_outcomes: [],
     };
 
@@ -2359,6 +2852,11 @@ export default function PregnancyMonitoring() {
               delivery.pregnancy_outcome || initialForm.pregnancy_outcome,
             delivery_complications: delivery.complications || "",
             delivery_remarks: delivery.remarks || "",
+            breastfeeding_initiated: delivery.breastfeeding_initiated ?? false,
+            breastfeeding_initiation_datetime:
+              delivery.breastfeeding_initiation_datetime || "",
+            breastfeeding_initiation_type:
+              delivery.breastfeeding_initiation_type || "",
           });
           const { data: babies, error: babiesError } = await supabase
             .from("maternal_birth_outcomes")
@@ -2490,6 +2988,11 @@ export default function PregnancyMonitoring() {
                   : "unknown"),
           complications: outcomeForm.delivery_complications || null,
           remarks: outcomeForm.delivery_remarks || null,
+          breastfeeding_initiated: Boolean(outcomeForm.breastfeeding_initiated),
+          breastfeeding_initiation_datetime:
+            outcomeForm.breastfeeding_initiation_datetime || null,
+          breastfeeding_initiation_type:
+            outcomeForm.breastfeeding_initiation_type || null,
           recorded_by: user?.id || null,
           updated_at: new Date().toISOString(),
         };
@@ -2972,7 +3475,7 @@ export default function PregnancyMonitoring() {
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {nurses.map((nurse) => {
+                    {paginatedNurses.map((nurse) => {
                       const active = Boolean(nurse.pregnancy_access?.is_active);
                       const busy = accessSavingId === nurse.id;
                       return (
@@ -3020,6 +3523,13 @@ export default function PregnancyMonitoring() {
                     })}
                   </tbody>
                 </table>
+                <Pagination
+                  currentPage={nursePage}
+                  totalItems={nurses.length}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setNursePage}
+                  label="Nurses"
+                />
               </div>
             )}
           </section>
@@ -3060,285 +3570,482 @@ export default function PregnancyMonitoring() {
         {(String(user?.role || "").toLowerCase() !== "nurse" ||
           hasNurseAuthorization) && (
           <>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-              <StatCard
-                title="Active Pregnancies"
-                value={statistics.active}
-                icon={Baby}
-                iconClass="bg-green-100 text-green-600"
-              />
-              <StatCard
-                title="For Review"
-                value={statistics.forReview}
-                icon={Clock3}
-                iconClass="bg-yellow-100 text-yellow-600"
-              />
-              <StatCard
-                title="High Risk"
-                value={statistics.highRisk}
-                icon={AlertTriangle}
-                iconClass="bg-red-100 text-red-600"
-              />
-              <StatCard
-                title="Due Within 30 Days"
-                value={statistics.dueSoon}
-                icon={CalendarDays}
-                iconClass="bg-blue-100 text-blue-600"
-              />
-              <StatCard
-                title="Missed Check-ups"
-                value={statistics.missedCheckups}
-                icon={AlertTriangle}
-                iconClass="bg-red-100 text-red-600"
-              />
-              <StatCard
-                title="Due Today"
-                value={statistics.dueToday}
-                icon={Clock3}
-                iconClass="bg-orange-100 text-orange-600"
-              />
+            <div className="flex flex-wrap gap-2 rounded-xl border bg-white p-2 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setPregnancyView("records")}
+                className={`rounded-lg px-4 py-2 text-sm font-semibold ${pregnancyView === "records" ? "bg-teal-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+              >
+                Pregnancy Records
+              </button>
+              <button
+                type="button"
+                onClick={() => setPregnancyView("tracker")}
+                className={`rounded-lg px-4 py-2 text-sm font-semibold ${pregnancyView === "tracker" ? "bg-teal-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+              >
+                Monitoring by Local Area
+              </button>
             </div>
 
-            <div className="rounded-xl border bg-white p-4 shadow-sm">
-              <div className="relative max-w-xl">
-                <Search
-                  size={18}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-                />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search pregnant woman, household, barangay..."
-                  className="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-                <select
-                  aria-label="Monitoring phase"
-                  value={phase}
-                  onChange={(e) => setPhase(e.target.value)}
-                  className="rounded-lg border bg-white px-3 py-2 text-sm"
-                >
-                  <option value="all">All records</option>
-                  <option value="prenatal">Prenatal</option>
-                  <option value="postpartum">Postpartum</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
-                    <tr>
-                      <th className="px-5 py-4">Pregnant Woman</th>
-                      <th className="px-5 py-4">Area</th>
-                      <th className="px-5 py-4">EDC</th>
-                      <th className="px-5 py-4">ANC</th>
-                      <th className="px-5 py-4">Next Check-up</th>
-                      <th className="px-5 py-4">Status</th>
-                      <th className="px-5 py-4">SMS reminder</th>
-                      <th className="px-5 py-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-
-                  <tbody className="divide-y">
-                    {loading ? (
+            {pregnancyView === "tracker" ? (
+              <section className="space-y-4 rounded-xl border bg-white p-4 shadow-sm">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                    <HeartPulse size={20} className="text-teal-700" />
+                    Pregnancy Monitoring Tracker
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Distinct pregnant women with at least one recorded ANC or
+                    home visit during the selected date range, grouped by
+                    barangay and local area. Each woman is counted once.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label className="text-sm font-medium text-slate-700">
+                    From Date
+                    <input
+                      type="date"
+                      value={monitorFromDate}
+                      max={monitorToDate || undefined}
+                      onChange={(event) =>
+                        setMonitorFromDate(event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 p-2.5"
+                    />
+                  </label>
+                  <label className="text-sm font-medium text-slate-700">
+                    To Date
+                    <input
+                      type="date"
+                      value={monitorToDate}
+                      min={monitorFromDate || undefined}
+                      onChange={(event) => setMonitorToDate(event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 p-2.5"
+                    />
+                  </label>
+                  <label className="text-sm font-medium text-slate-700">
+                    Barangay
+                    <select
+                      value={monitorBarangay}
+                      onChange={(event) =>
+                        setMonitorBarangay(event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"
+                    >
+                      <option value="all">All assigned barangays</option>
+                      {[
+                        ...new Map(
+                          pregnancies
+                            .map((pregnancy) => {
+                              const barangay =
+                                pregnancy?.resident?.households?.local_areas
+                                  ?.barangays;
+                              return barangay?.id != null
+                                ? [String(barangay.id), barangay]
+                                : null;
+                            })
+                            .filter(Boolean),
+                        ).values(),
+                      ]
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                        .map((barangay) => (
+                          <option key={barangay.id} value={String(barangay.id)}>
+                            {barangay.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-500">
+                    Reporting period: {formatDate(monitorFromDate)} –{" "}
+                    {formatDate(monitorToDate)}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={loadPregnancyMonitoringCounts}
+                    disabled={monitorLoading || !online}
+                    className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <RefreshCw size={15} />{" "}
+                    {monitorLoading ? "Refreshing..." : "Refresh Counts"}
+                  </button>
+                </div>
+                {monitorError && (
+                  <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {monitorError}
+                  </p>
+                )}
+                <div className="overflow-x-auto rounded-lg border">
+                  <table className="w-full min-w-[650px] text-sm">
+                    <thead className="bg-slate-50">
                       <tr>
-                        <td
-                          colSpan="8"
-                          className="px-5 py-10 text-center text-gray-500"
-                        >
-                          Loading pregnancy records...
-                        </td>
+                        <th className="border-b px-3 py-3 text-left">
+                          Barangay
+                        </th>
+                        <th className="border-b px-3 py-3 text-left">
+                          Local Area
+                        </th>
+                        <th className="border-b px-3 py-3 text-center">
+                          Pregnant Women Monitored
+                        </th>
                       </tr>
-                    ) : filteredPregnancies.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan="8"
-                          className="px-5 py-10 text-center text-gray-500"
-                        >
-                          No pregnancy records found.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredPregnancies.map((pregnancy) => {
-                        const resident = pregnancy.resident;
-                        const household = resident?.households;
-                        const localArea = household?.local_areas;
-                        const barangay = localArea?.barangays;
-                        const checkupStatus = getCheckupStatus(
-                          pregnancy.next_visit_date,
-                          pregnancy.status,
-                        );
-
-                        return (
-                          <tr key={pregnancy.id} className="hover:bg-gray-50">
-                            <td className="px-5 py-4">
-                              <div className="flex items-center gap-3">
-                                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-pink-100 text-pink-600">
-                                  <UserRound size={18} />
-                                </div>
-                                <div>
-                                  <p className="font-semibold text-gray-800">
-                                    {fullName(resident)}
-                                  </p>
-                                  <p className="text-xs text-gray-500">
-                                    Family Record No:{" "}
-                                    {pregnancy.family_record_no || "—"}
-                                  </p>
-                                </div>
-                              </div>
+                    </thead>
+                    <tbody>
+                      {monitorLoading ? (
+                        <tr>
+                          <td
+                            colSpan={3}
+                            className="px-3 py-8 text-center text-slate-500"
+                          >
+                            Loading monitoring counts...
+                          </td>
+                        </tr>
+                      ) : monitorCounts.rows.length ? (
+                        monitorCounts.rows.map((row) => (
+                          <tr key={row.id} className="hover:bg-slate-50">
+                            <td className="border-b px-3 py-3 text-slate-700">
+                              {row.barangayName}
                             </td>
-
-                            <td className="px-5 py-4">
-                              <div className="flex items-start gap-2">
-                                <MapPin
-                                  size={15}
-                                  className="mt-0.5 text-gray-400"
-                                />
-                                <div>
-                                  <p className="font-medium text-gray-700">
-                                    {localArea?.name || "—"}
-                                  </p>
-                                  <p className="text-xs text-gray-500">
-                                    {barangay?.name || "—"}
-                                  </p>
-                                </div>
-                              </div>
+                            <td className="border-b px-3 py-3 font-medium text-slate-700">
+                              {row.name}
                             </td>
-
-                            <td className="px-5 py-4">
-                              <p className="font-medium text-gray-700">
-                                {formatDate(pregnancy.edc)}
-                              </p>
-                              {pregnancy.lmp && (
-                                <p className="text-xs text-gray-500">
-                                  LMP: {formatDate(pregnancy.lmp)}
-                                </p>
-                              )}
-                            </td>
-
-                            <td className="px-5 py-4">
-                              <div className="flex items-center gap-2">
-                                <Activity size={16} className="text-blue-500" />
-                                <span className="font-medium">
-                                  {pregnancy.latest_anc_visit
-                                    ? `${pregnancy.latest_anc_visit.visit_number || 0} visit${Number(pregnancy.latest_anc_visit.visit_number) === 1 ? "" : "s"}`
-                                    : "No ANC"}
-                                </span>
-                              </div>
-                            </td>
-
-                            <td className="px-5 py-4">
-                              {pregnancy.next_visit_date ? (
-                                <div className="space-y-1">
-                                  <p className="font-medium text-gray-700">
-                                    {formatDate(pregnancy.next_visit_date)}
-                                  </p>
-                                  <span
-                                    className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${checkupStatus.className}`}
-                                  >
-                                    {checkupStatus.label}
-                                  </span>
-                                  {checkupStatus.key === "missed" && (
-                                    <p className="text-xs font-medium text-red-600">
-                                      {checkupStatus.daysOverdue} day
-                                      {checkupStatus.daysOverdue === 1
-                                        ? ""
-                                        : "s"}{" "}
-                                      overdue
-                                    </p>
-                                  )}
-                                  {checkupStatus.key === "upcoming" && (
-                                    <p className="text-xs text-yellow-700">
-                                      In {checkupStatus.daysUntil} day
-                                      {checkupStatus.daysUntil === 1 ? "" : "s"}
-                                    </p>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-gray-400">
-                                  No schedule
-                                </span>
-                              )}
-                            </td>
-
-                            <td className="px-5 py-4">
-                              <span
-                                className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyles[pregnancy.status || "active"] || statusStyles.active}`}
-                              >
-                                {statusLabel(pregnancy.status || "active")}
-                              </span>
-                            </td>
-
-                            <td className="px-5 py-4 text-xs">
-                              {checkupStatus.key !== "missed" ? (
-                                <span className="text-gray-400">
-                                  Not overdue
-                                </span>
-                              ) : !online ? (
-                                <span className="text-gray-500">
-                                  Offline — status unavailable
-                                </span>
-                              ) : smsLoading ? (
-                                <span className="text-gray-500">
-                                  Checking SMS...
-                                </span>
-                              ) : smsError ? (
-                                <span className="text-red-600">
-                                  Status unavailable
-                                </span>
-                              ) : smsLogFor(pregnancy)?.status === "sent" ? (
-                                <span className="font-semibold text-green-700">
-                                  SMS sent
-                                </span>
-                              ) : smsLogFor(pregnancy) ? (
-                                <span className="font-semibold text-amber-700">
-                                  {String(
-                                    smsLogFor(pregnancy).status || "Pending",
-                                  ).replaceAll("_", " ")}
-                                </span>
-                              ) : (
-                                <span className="font-semibold text-gray-500">
-                                  Not sent
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-5 py-4 text-right">
-                              {MIDWIFE_ANC_SMS_ENABLED &&
-                                user?.role === "midwife" &&
-                                checkupStatus.key === "missed" &&
-                                online &&
-                                !smsLoading &&
-                                !smsError &&
-                                !smsLogFor(pregnancy) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSmsFeedback("");
-                                      setSmsSuccess("");
-                                      setSmsTarget(pregnancy);
-                                    }}
-                                    className="mr-2 inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
-                                  >
-                                    <Send size={13} /> Send SMS
-                                  </button>
-                                )}
-                              <button
-                                onClick={() => openPregnancy(pregnancy)}
-                                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                              >
-                                <Eye size={15} /> View
-                              </button>
+                            <td className="border-b px-3 py-3 text-center font-semibold tabular-nums text-teal-800">
+                              {row.count}
                             </td>
                           </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                        ))
+                      ) : (
+                        <tr>
+                          <td
+                            colSpan={3}
+                            className="px-3 py-8 text-center text-slate-500"
+                          >
+                            No local areas or monitored pregnancies found for
+                            this selection.
+                          </td>
+                        </tr>
+                      )}
+                      <tr className="bg-teal-50">
+                        <th
+                          colSpan={2}
+                          className="border-t-2 border-teal-200 px-3 py-3 text-left font-bold text-teal-900"
+                        >
+                          TOTAL
+                        </th>
+                        <td className="border-l border-t-2 border-teal-200 px-3 py-3 text-center text-base font-bold tabular-nums text-teal-900">
+                          {monitorCounts.total}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Counts include women with at least one ANC visit or home visit
+                  dated within the selected period. Multiple visits by the same
+                  woman count once. Areas with zero visits remain visible.
+                </p>
+              </section>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+                  <StatCard
+                    title="Active Pregnancies"
+                    value={statistics.active}
+                    icon={Baby}
+                    iconClass="bg-green-100 text-green-600"
+                  />
+                  <StatCard
+                    title="For Review"
+                    value={statistics.forReview}
+                    icon={Clock3}
+                    iconClass="bg-yellow-100 text-yellow-600"
+                  />
+                  <StatCard
+                    title="High Risk"
+                    value={statistics.highRisk}
+                    icon={AlertTriangle}
+                    iconClass="bg-red-100 text-red-600"
+                  />
+                  <StatCard
+                    title="Due Within 30 Days"
+                    value={statistics.dueSoon}
+                    icon={CalendarDays}
+                    iconClass="bg-blue-100 text-blue-600"
+                  />
+                  <StatCard
+                    title="Missed Check-ups"
+                    value={statistics.missedCheckups}
+                    icon={AlertTriangle}
+                    iconClass="bg-red-100 text-red-600"
+                  />
+                  <StatCard
+                    title="Due Today"
+                    value={statistics.dueToday}
+                    icon={Clock3}
+                    iconClass="bg-orange-100 text-orange-600"
+                  />
+                </div>
+
+                <div className="rounded-xl border bg-white p-4 shadow-sm">
+                  <div className="relative max-w-xl">
+                    <Search
+                      size={18}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+                    />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search pregnant woman, household, barangay..."
+                      className="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                    <select
+                      aria-label="Monitoring phase"
+                      value={phase}
+                      onChange={(e) => setPhase(e.target.value)}
+                      className="rounded-lg border bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="all">All records</option>
+                      <option value="prenatal">Prenatal</option>
+                      <option value="postpartum">Postpartum</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
+                        <tr>
+                          <th className="px-5 py-4">Pregnant Woman</th>
+                          <th className="px-5 py-4">Area</th>
+                          <th className="px-5 py-4">EDC</th>
+                          <th className="px-5 py-4">ANC</th>
+                          <th className="px-5 py-4">Next Check-up</th>
+                          <th className="px-5 py-4">Status</th>
+                          <th className="px-5 py-4">SMS reminder</th>
+                          <th className="px-5 py-4 text-right">Action</th>
+                        </tr>
+                      </thead>
+
+                      <tbody className="divide-y">
+                        {loading ? (
+                          <tr>
+                            <td
+                              colSpan="8"
+                              className="px-5 py-10 text-center text-gray-500"
+                            >
+                              Loading pregnancy records...
+                            </td>
+                          </tr>
+                        ) : filteredPregnancies.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan="8"
+                              className="px-5 py-10 text-center text-gray-500"
+                            >
+                              No pregnancy records found.
+                            </td>
+                          </tr>
+                        ) : (
+                          paginatedPregnancies.map((pregnancy) => {
+                            const resident = pregnancy.resident;
+                            const household = resident?.households;
+                            const localArea = household?.local_areas;
+                            const barangay = localArea?.barangays;
+                            const checkupStatus = getCheckupStatus(
+                              pregnancy.next_visit_date,
+                              pregnancy.status,
+                            );
+
+                            return (
+                              <tr
+                                key={pregnancy.id}
+                                className="hover:bg-gray-50"
+                              >
+                                <td className="px-5 py-4">
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-pink-100 text-pink-600">
+                                      <UserRound size={18} />
+                                    </div>
+                                    <div>
+                                      <p className="font-semibold text-gray-800">
+                                        {fullName(resident)}
+                                      </p>
+                                      <p className="text-xs text-gray-500">
+                                        Family Record No:{" "}
+                                        {pregnancy.family_record_no || "—"}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="px-5 py-4">
+                                  <div className="flex items-start gap-2">
+                                    <MapPin
+                                      size={15}
+                                      className="mt-0.5 text-gray-400"
+                                    />
+                                    <div>
+                                      <p className="font-medium text-gray-700">
+                                        {localArea?.name || "—"}
+                                      </p>
+                                      <p className="text-xs text-gray-500">
+                                        {barangay?.name || "—"}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="px-5 py-4">
+                                  <p className="font-medium text-gray-700">
+                                    {formatDate(pregnancy.edc)}
+                                  </p>
+                                  {pregnancy.lmp && (
+                                    <p className="text-xs text-gray-500">
+                                      LMP: {formatDate(pregnancy.lmp)}
+                                    </p>
+                                  )}
+                                </td>
+
+                                <td className="px-5 py-4">
+                                  <div className="flex items-center gap-2">
+                                    <Activity
+                                      size={16}
+                                      className="text-blue-500"
+                                    />
+                                    <span className="font-medium">
+                                      {pregnancy.latest_anc_visit
+                                        ? `${pregnancy.latest_anc_visit.visit_number || 0} visit${Number(pregnancy.latest_anc_visit.visit_number) === 1 ? "" : "s"}`
+                                        : "No ANC"}
+                                    </span>
+                                  </div>
+                                </td>
+
+                                <td className="px-5 py-4">
+                                  {pregnancy.next_visit_date ? (
+                                    <div className="space-y-1">
+                                      <p className="font-medium text-gray-700">
+                                        {formatDate(pregnancy.next_visit_date)}
+                                      </p>
+                                      <span
+                                        className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${checkupStatus.className}`}
+                                      >
+                                        {checkupStatus.label}
+                                      </span>
+                                      {checkupStatus.key === "missed" && (
+                                        <p className="text-xs font-medium text-red-600">
+                                          {checkupStatus.daysOverdue} day
+                                          {checkupStatus.daysOverdue === 1
+                                            ? ""
+                                            : "s"}{" "}
+                                          overdue
+                                        </p>
+                                      )}
+                                      {checkupStatus.key === "upcoming" && (
+                                        <p className="text-xs text-yellow-700">
+                                          In {checkupStatus.daysUntil} day
+                                          {checkupStatus.daysUntil === 1
+                                            ? ""
+                                            : "s"}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-gray-400">
+                                      No schedule
+                                    </span>
+                                  )}
+                                </td>
+
+                                <td className="px-5 py-4">
+                                  <span
+                                    className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyles[pregnancy.status || "active"] || statusStyles.active}`}
+                                  >
+                                    {statusLabel(pregnancy.status || "active")}
+                                  </span>
+                                </td>
+
+                                <td className="px-5 py-4 text-xs">
+                                  {checkupStatus.key !== "missed" ? (
+                                    <span className="text-gray-400">
+                                      Not overdue
+                                    </span>
+                                  ) : !online ? (
+                                    <span className="text-gray-500">
+                                      Offline — status unavailable
+                                    </span>
+                                  ) : smsLoading ? (
+                                    <span className="text-gray-500">
+                                      Checking SMS...
+                                    </span>
+                                  ) : smsError ? (
+                                    <span className="text-red-600">
+                                      Status unavailable
+                                    </span>
+                                  ) : smsLogFor(pregnancy)?.status ===
+                                    "sent" ? (
+                                    <span className="font-semibold text-green-700">
+                                      SMS sent
+                                    </span>
+                                  ) : smsLogFor(pregnancy) ? (
+                                    <span className="font-semibold text-amber-700">
+                                      {String(
+                                        smsLogFor(pregnancy).status ||
+                                          "Pending",
+                                      ).replaceAll("_", " ")}
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-gray-500">
+                                      Not sent
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-5 py-4 text-right">
+                                  {MIDWIFE_ANC_SMS_ENABLED &&
+                                    user?.role === "midwife" &&
+                                    checkupStatus.key === "missed" &&
+                                    online &&
+                                    !smsLoading &&
+                                    !smsError &&
+                                    !smsLogFor(pregnancy) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSmsFeedback("");
+                                          setSmsSuccess("");
+                                          setSmsTarget(pregnancy);
+                                        }}
+                                        className="mr-2 inline-flex items-center gap-1 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                                      >
+                                        <Send size={13} /> Send SMS
+                                      </button>
+                                    )}
+                                  <button
+                                    onClick={() => openPregnancy(pregnancy)}
+                                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                                  >
+                                    <Eye size={15} /> View
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    currentPage={pregnancyPage}
+                    totalItems={filteredPregnancies.length}
+                    pageSize={PAGE_SIZE}
+                    onPageChange={setPregnancyPage}
+                    label="Pregnancy records"
+                  />
+                </div>
+              </>
+            )}
           </>
         )}
       </div>
@@ -3358,7 +4065,7 @@ export default function PregnancyMonitoring() {
               </div>
             ) : (
               <div className="space-y-6">
-                <section className="rounded-xl border bg-gray-50 p-5">
+                <section className="rounded-xl border-2 border-gray-200 bg-white p-5 shadow-sm sm:p-6">
                   <div className="mb-4 flex items-center gap-2">
                     <UserRound size={19} className="text-pink-600" />
                     <h3 className="font-semibold text-gray-800">
@@ -3504,6 +4211,15 @@ export default function PregnancyMonitoring() {
                   </div>
                 </section>
 
+                {user?.role === "midwife" && (
+                  <MaternalDeathSection
+                    key={`maternal-death-${selectedPregnancy.id}`}
+                    pregnancy={selectedPregnancy}
+                    user={user}
+                    online={online}
+                  />
+                )}
+
                 {postpartumEligible(selectedPregnancy) && (
                   <PostpartumReview
                     key={selectedPregnancy.id}
@@ -3557,7 +4273,7 @@ export default function PregnancyMonitoring() {
                           </tr>
                         </thead>
                         <tbody className="divide-y">
-                          {homeVisits.map((visit) => (
+                          {paginatedHomeVisits.map((visit) => (
                             <tr key={visit.id}>
                               <td className="px-5 py-3 font-semibold">
                                 #{visit.visit_number}
@@ -3582,6 +4298,13 @@ export default function PregnancyMonitoring() {
                         </tbody>
                       </table>
                     )}
+                    <Pagination
+                      currentPage={homeVisitPage}
+                      totalItems={homeVisits.length}
+                      pageSize={PAGE_SIZE}
+                      onPageChange={setHomeVisitPage}
+                      label="Home visits"
+                    />
                   </div>
                 </section>
 
@@ -3631,83 +4354,280 @@ export default function PregnancyMonitoring() {
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto">
+                  {/* Mobile-friendly ANC cards: avoids squeezing table columns
+                      inside the narrow pregnancy-details modal. */}
+                  <div className="space-y-3 p-3 sm:p-4 md:hidden">
+                    {ancVisits.length === 0 ? (
+                      <p className="py-3 text-sm text-gray-500">
+                        No ANC visits recorded yet.
+                      </p>
+                    ) : (
+                      paginatedAncVisits.map((visit) => {
+                        const assessmentEntries = getAssessmentDisplayEntries(
+                          visit.overall_assessment,
+                        );
+                        return (
+                          <article
+                            key={`mobile-${visit.id}`}
+                            className="min-w-0 rounded-xl border border-gray-200 bg-white p-3 shadow-sm"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h4 className="font-semibold text-gray-900">
+                                  ANC Visit #{visit.visit_number}
+                                </h4>
+                                <p className="mt-0.5 text-xs text-gray-500">
+                                  {formatDate(visit.visit_date)}
+                                </p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditAnc(visit)}
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                  title="Edit ANC visit"
+                                >
+                                  <Edit size={14} />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => deleteAnc(visit)}
+                                  disabled={
+                                    saving ||
+                                    syncing ||
+                                    !online ||
+                                    user?.role !== "midwife"
+                                  }
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-red-200 px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                  title="Delete ANC visit (online only)"
+                                >
+                                  <Trash2 size={14} />
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="mt-3 grid grid-cols-2 gap-2">
+                              {[
+                                [
+                                  "Gestational age",
+                                  visit.gestational_age_weeks
+                                    ? `${visit.gestational_age_weeks} weeks`
+                                    : "—",
+                                ],
+                                [
+                                  "Blood pressure",
+                                  visit.systolic_bp || visit.diastolic_bp
+                                    ? `${visit.systolic_bp || "—"}/${visit.diastolic_bp || "—"}`
+                                    : "—",
+                                ],
+                                [
+                                  "Weight",
+                                  visit.weight_kg
+                                    ? `${visit.weight_kg} kg`
+                                    : "—",
+                                ],
+                              ].map(([label, value]) => (
+                                <div
+                                  key={label}
+                                  className="min-w-0 rounded-lg bg-gray-50 px-3 py-2"
+                                >
+                                  <p className="text-[11px] font-medium uppercase tracking-wide text-gray-500">
+                                    {label}
+                                  </p>
+                                  <p className="mt-1 break-words text-sm font-semibold text-gray-800">
+                                    {value}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="mt-3">
+                              {assessmentEntries.length ? (
+                                <details className="group min-w-0 rounded-lg border border-blue-100 bg-blue-50/40">
+                                  <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-sm font-medium text-blue-700">
+                                    <span className="min-w-0">
+                                      View assessment (
+                                      {assessmentEntries.length}{" "}
+                                      {assessmentEntries.length === 1
+                                        ? "item"
+                                        : "items"}
+                                      )
+                                    </span>
+                                    <span className="shrink-0 text-xs text-gray-500 group-open:hidden">
+                                      Expand
+                                    </span>
+                                    <span className="hidden shrink-0 text-xs text-gray-500 group-open:inline">
+                                      Collapse
+                                    </span>
+                                  </summary>
+                                  <div className="grid grid-cols-1 gap-2 border-t border-blue-100 p-3">
+                                    {assessmentEntries.map((item) => (
+                                      <div
+                                        key={item.field}
+                                        className="min-w-0 rounded-md bg-white p-2.5"
+                                      >
+                                        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                                          {item.label}
+                                        </p>
+                                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-gray-800">
+                                          {item.value}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                              ) : (
+                                <p className="text-xs text-gray-400">
+                                  No assessment notes recorded.
+                                </p>
+                              )}
+                            </div>
+                          </article>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="hidden overflow-x-auto md:block">
                     {ancVisits.length === 0 ? (
                       <p className="p-5 text-sm text-gray-500">
                         No ANC visits recorded yet.
                       </p>
                     ) : (
-                      <table className="min-w-full text-sm">
+                      <table className="w-full table-fixed text-sm">
+                        <colgroup>
+                          <col style={{ width: "9%" }} />
+                          <col style={{ width: "11%" }} />
+                          <col style={{ width: "13%" }} />
+                          <col style={{ width: "10%" }} />
+                          <col style={{ width: "10%" }} />
+                          <col style={{ width: "39%" }} />
+                          <col style={{ width: "8%" }} />
+                        </colgroup>
                         <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500">
                           <tr>
-                            <th className="px-5 py-3">Visit</th>
-                            <th className="px-5 py-3">Date</th>
-                            <th className="px-5 py-3">Gestational Age</th>
-                            <th className="px-5 py-3">BP</th>
-                            <th className="px-5 py-3">Weight</th>
-                            <th className="px-5 py-3">Assessment</th>
-                            <th className="px-5 py-3 text-right">Action</th>
+                            <th className="px-3 py-3">Visit</th>
+                            <th className="px-3 py-3">Date</th>
+                            <th className="px-3 py-3">Gestational Age</th>
+                            <th className="px-3 py-3">BP</th>
+                            <th className="px-3 py-3">Weight</th>
+                            <th className="px-3 py-3">Assessment & Advice</th>
+                            <th className="px-3 py-3 text-right">Action</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y">
-                          {ancVisits.map((visit) => (
-                            <tr key={visit.id}>
-                              <td className="px-5 py-3 font-semibold">
-                                ANC #{visit.visit_number}
-                              </td>
-                              <td className="px-5 py-3">
-                                {formatDate(visit.visit_date)}
-                              </td>
-                              <td className="px-5 py-3">
-                                {visit.gestational_age_weeks
-                                  ? `${visit.gestational_age_weeks} weeks`
-                                  : "—"}
-                              </td>
-                              <td className="px-5 py-3">
-                                {visit.systolic_bp || visit.diastolic_bp
-                                  ? `${visit.systolic_bp || "—"}/${visit.diastolic_bp || "—"}`
-                                  : "—"}
-                              </td>
-                              <td className="px-5 py-3">
-                                {visit.weight_kg
-                                  ? `${visit.weight_kg} kg`
-                                  : "—"}
-                              </td>
-                              <td className="max-w-sm px-5 py-3">
-                                <p className="whitespace-pre-line">
-                                  {visit.overall_assessment || "—"}
-                                </p>
-                              </td>
-                              <td className="px-5 py-3">
-                                <div className="flex justify-end gap-2">
-                                  <button
-                                    onClick={() => openEditAnc(visit)}
-                                    className="rounded-lg border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"
-                                    title="Edit"
-                                  >
-                                    <Edit size={15} />
-                                  </button>
-                                  <button
-                                    onClick={() => deleteAnc(visit)}
-                                    disabled={
-                                      saving ||
-                                      syncing ||
-                                      !online ||
-                                      user?.role !== "midwife"
-                                    }
-                                    className="rounded-lg border border-red-200 p-2 text-red-600 hover:bg-red-50"
-                                    title="Delete ANC visit (online only)"
-                                  >
-                                    <Trash2 size={15} />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                        <tbody className="divide-y divide-gray-100">
+                          {paginatedAncVisits.map((visit) => {
+                            const assessmentEntries =
+                              getAssessmentDisplayEntries(
+                                visit.overall_assessment,
+                              );
+                            return (
+                              <tr
+                                key={visit.id}
+                                className="align-top hover:bg-gray-50/70"
+                              >
+                                <td className="px-3 py-3 font-semibold text-gray-800">
+                                  ANC #{visit.visit_number}
+                                </td>
+                                <td className="px-3 py-3 whitespace-nowrap text-gray-700">
+                                  {formatDate(visit.visit_date)}
+                                </td>
+                                <td className="px-3 py-3 text-gray-700">
+                                  {visit.gestational_age_weeks
+                                    ? `${visit.gestational_age_weeks} weeks`
+                                    : "—"}
+                                </td>
+                                <td className="px-3 py-3 whitespace-nowrap text-gray-700">
+                                  {visit.systolic_bp || visit.diastolic_bp
+                                    ? `${visit.systolic_bp || "—"}/${visit.diastolic_bp || "—"}`
+                                    : "—"}
+                                </td>
+                                <td className="px-3 py-3 whitespace-nowrap text-gray-700">
+                                  {visit.weight_kg
+                                    ? `${visit.weight_kg} kg`
+                                    : "—"}
+                                </td>
+                                <td className="px-3 py-3">
+                                  {assessmentEntries.length ? (
+                                    <details className="group rounded-lg border border-gray-200 bg-gray-50/70">
+                                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-50">
+                                        <span>
+                                          View assessment (
+                                          {assessmentEntries.length}{" "}
+                                          {assessmentEntries.length === 1
+                                            ? "item"
+                                            : "items"}
+                                          )
+                                        </span>
+                                        <span className="text-xs text-gray-500 group-open:hidden">
+                                          Expand
+                                        </span>
+                                        <span className="hidden text-xs text-gray-500 group-open:inline">
+                                          Collapse
+                                        </span>
+                                      </summary>
+                                      <div className="grid grid-cols-1 gap-2 border-t border-gray-200 p-3 md:grid-cols-2">
+                                        {assessmentEntries.map((item) => (
+                                          <div
+                                            key={item.field}
+                                            className="min-w-0 rounded-md bg-white p-2.5"
+                                          >
+                                            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                                              {item.label}
+                                            </div>
+                                            <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-gray-800">
+                                              {item.value}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </details>
+                                  ) : (
+                                    <span className="text-gray-400">
+                                      No assessment notes recorded.
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-3">
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      onClick={() => openEditAnc(visit)}
+                                      className="rounded-lg border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"
+                                      title="Edit"
+                                    >
+                                      <Edit size={15} />
+                                    </button>
+                                    <button
+                                      onClick={() => deleteAnc(visit)}
+                                      disabled={
+                                        saving ||
+                                        syncing ||
+                                        !online ||
+                                        user?.role !== "midwife"
+                                      }
+                                      className="rounded-lg border border-red-200 p-2 text-red-600 hover:bg-red-50"
+                                      title="Delete ANC visit (online only)"
+                                    >
+                                      <Trash2 size={15} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     )}
                   </div>
+                  <Pagination
+                    currentPage={ancVisitPage}
+                    totalItems={ancVisits.length}
+                    pageSize={PAGE_SIZE}
+                    onPageChange={setAncVisitPage}
+                    label="ANC visits"
+                  />
                 </section>
 
                 {/* REFERRALS */}
@@ -3736,7 +4656,7 @@ export default function PregnancyMonitoring() {
                         No referrals recorded.
                       </p>
                     ) : (
-                      referrals.map((referral) => (
+                      paginatedReferrals.map((referral) => (
                         <div
                           key={referral.id}
                           className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between"
@@ -3786,6 +4706,13 @@ export default function PregnancyMonitoring() {
                       ))
                     )}
                   </div>
+                  <Pagination
+                    currentPage={referralPage}
+                    totalItems={referrals.length}
+                    pageSize={PAGE_SIZE}
+                    onPageChange={setReferralPage}
+                    label="Referrals"
+                  />
                 </section>
               </div>
             )}
@@ -3803,8 +4730,20 @@ export default function PregnancyMonitoring() {
           onClose={() => closeDraftModal("anc")}
           large
         >
-          <form onSubmit={saveAnc} className="space-y-6">
+          <form onSubmit={saveAnc} className="space-y-7 text-base">
             <DraftStatus status={draftStatus} onDiscard={discardActiveDraft} />
+            <div className="rounded-xl border-2 border-blue-200 bg-blue-50 p-4 text-base leading-relaxed text-blue-950">
+              <p className="font-bold text-lg">How to complete this form</p>
+              <p className="mt-1">
+                Work from the first section to the last. Read each heading
+                before entering information. Use the checkboxes for items that
+                were actually observed or completed. Leave an item blank if it
+                was not assessed.
+              </p>
+              <p className="mt-2 font-semibold">
+                Please review all entries before selecting Save ANC Visit.
+              </p>
+            </div>
             <FormSection title="ANC Visit Information" icon={CalendarDays}>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <FormInput
@@ -3846,7 +4785,87 @@ export default function PregnancyMonitoring() {
               </div>
             </FormSection>
 
-            <FormSection title="Vital Signs" icon={Activity}>
+            <FormSection
+              title="Patient Identification Details"
+              icon={UserRound}
+            >
+              <p className="mb-3 text-xs text-gray-500">
+                Civil status and husband/partner name are saved once in the
+                pregnancy profile. They are reused for future ANC visits. Use
+                Edit patient details only when the profile needs correction. The
+                assessment provider is recorded separately for every ANC visit.
+              </p>
+              {(selectedPregnancy?.civil_status ||
+                selectedPregnancy?.husband_name) && (
+                <div className="mb-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setEditPatientProfile((value) => !value)}
+                    className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    {editPatientProfile
+                      ? "Cancel profile editing"
+                      : "Edit patient details"}
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <FormInput
+                  label="Civil Status"
+                  value={ancForm.civil_status}
+                  onChange={(value) => handleAncChange("civil_status", value)}
+                  placeholder="e.g. Single / Married / Widowed"
+                  readOnly={
+                    Boolean(selectedPregnancy?.civil_status) &&
+                    !editPatientProfile
+                  }
+                />
+                <FormInput
+                  label="Name of Husband / Partner"
+                  value={ancForm.husband_name}
+                  onChange={(value) => handleAncChange("husband_name", value)}
+                  readOnly={
+                    Boolean(selectedPregnancy?.husband_name) &&
+                    !editPatientProfile
+                  }
+                />
+              </div>
+            </FormSection>
+
+            <FormSection
+              title="1. QUICK CHECK (B2) / RAM (B3 TO B7) – ASK, LOOK, LISTEN AND FEEL"
+              icon={AlertTriangle}
+            >
+              <p className="mb-3 text-xs text-gray-500">
+                Mark observed or reported danger signs. An unchecked item means
+                not marked in this assessment, not a confirmed negative finding.
+              </p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {[
+                  "quick_check_convulsing",
+                  "quick_check_looks_ill",
+                  "quick_check_unconscious",
+                  "quick_check_severe_pallor",
+                  "quick_check_difficult_breathing",
+                  "quick_check_cold_skin_weak_pulse",
+                  "quick_check_in_labor",
+                  "quick_check_delivery_imminent",
+                  "quick_check_epigastric_pain",
+                  "preeclampsia_severe_headache",
+                  "preeclampsia_blurred_vision",
+                  "preeclampsia_epigastric_pain",
+                ].map((field) => (
+                  <CheckboxField
+                    key={field}
+                    label={booleanLabels[field]}
+                    checked={ancForm[field]}
+                    onChange={(value) => handleAncChange(field, value)}
+                  />
+                ))}
+              </div>
+            </FormSection>
+
+            <FormSection title="CHECK VITAL SIGNS" icon={Activity}>
               <p className="text-sm text-gray-500">
                 {intake
                   ? "Submitted by BHW — original measurements are read-only."
@@ -3870,22 +4889,46 @@ export default function PregnancyMonitoring() {
             </FormSection>
 
             <FormSection
-              title="Danger Signs / Clinical Findings"
-              icon={AlertTriangle}
+              title="2. ASK CHECK RECORD (C2) – FIRST VISIT: PAST OBSTETRICAL HISTORY"
+              icon={ClipboardList}
             >
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <p className="mb-3 text-xs text-gray-500">
+                Complete these history items during the first ANC visit, or
+                update them when verified. They are stored with the ANC
+                assessment notes and do not require new database columns.
+              </p>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <FormInput
+                  label="Age at Menarche"
+                  type="number"
+                  value={ancForm.age_at_menarche}
+                  onChange={(value) =>
+                    handleAncChange("age_at_menarche", value)
+                  }
+                />
+                <FormInput
+                  label="Date of Last Delivery"
+                  type="date"
+                  value={ancForm.date_of_last_delivery}
+                  onChange={(value) =>
+                    handleAncChange("date_of_last_delivery", value)
+                  }
+                />
+                <FormTextArea
+                  label="Previous Stillbirths / Neonatal Deaths (specify)"
+                  value={ancForm.prior_stillbirth_or_neonatal_death}
+                  onChange={(value) =>
+                    handleAncChange("prior_stillbirth_or_neonatal_death", value)
+                  }
+                />
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
                 {[
-                  "vaginal_bleeding",
-                  "severe_headache",
-                  "blurred_vision",
-                  "severe_abdominal_pain",
-                  "fetal_movement",
-                  "no_fetal_movement",
-                  "ruptured_membranes",
-                  "fever_or_burning_urination",
-                  "vaginal_discharge",
-                  "coughing_or_breathing_difficulty",
-                  "preeclampsia_check",
+                  "prior_cesarean_section",
+                  "prior_instrumental_delivery",
+                  "prior_third_degree_tear",
+                  "prior_heavy_bleeding_delivery",
+                  "prior_convulsions",
                 ].map((field) => (
                   <CheckboxField
                     key={field}
@@ -3895,10 +4938,79 @@ export default function PregnancyMonitoring() {
                   />
                 ))}
               </div>
+              <div className="mt-4">
+                <FormTextArea
+                  label="Past Medical Conditions (DM, hypertension, TB, asthma, heart conditions; write NONE if none)"
+                  value={ancForm.past_medical_conditions}
+                  onChange={(value) =>
+                    handleAncChange("past_medical_conditions", value)
+                  }
+                />
+              </div>
             </FormSection>
 
-            <FormSection title="Pregnancy Assessment" icon={Baby}>
+            <FormSection title="3. ALL VISITS (C2)" icon={ClipboardList}>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormInput
+                  label="Age of Gestation (weeks)"
+                  type="number"
+                  value={ancForm.gestational_age_weeks}
+                  readOnly
+                />
+                <FormTextArea
+                  label="Where do you plan to deliver? (check Birth Emergency Plan)"
+                  value={ancForm.birth_plan}
+                  onChange={(value) => handleAncChange("birth_plan", value)}
+                />
+                <CheckboxField
+                  label="Any vaginal bleeding since last visit?"
+                  checked={ancForm.vaginal_bleeding}
+                  onChange={(value) =>
+                    handleAncChange("vaginal_bleeding", value)
+                  }
+                />
+                <CheckboxField
+                  label="Is baby moving? (after 16 weeks)"
+                  checked={ancForm.fetal_movement}
+                  onChange={(value) => handleAncChange("fetal_movement", value)}
+                />
+                <FormInput
+                  label="Fundic Height (cm)"
+                  type="number"
+                  value={ancForm.fundal_height_cm}
+                  onChange={(value) =>
+                    handleAncChange("fundal_height_cm", value)
+                  }
+                />
+                <FormInput
+                  label="Weight (kg)"
+                  type="number"
+                  value={ancForm.weight_kg}
+                  onChange={(value) => handleAncChange("weight_kg", value)}
+                />
+                <CheckboxField
+                  label="Edema"
+                  checked={ancForm.edema}
+                  onChange={(value) => handleAncChange("edema", value)}
+                />
+                <FormTextArea
+                  label="Do you have any concern? If none, write down NONE."
+                  value={ancForm.concerns}
+                  onChange={(value) => handleAncChange("concerns", value)}
+                />
+              </div>
+            </FormSection>
+
+            <FormSection title="4. THIRD TRIMESTER (C2)" icon={Baby}>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <FormInput
+                  label="Fetal Heart Rate (beats per minute)"
+                  type="number"
+                  value={ancForm.fetal_heart_rate}
+                  onChange={(value) =>
+                    handleAncChange("fetal_heart_rate", value)
+                  }
+                />
                 <FormInput
                   label="Presentation"
                   value={ancForm.presentation}
@@ -3922,13 +5034,148 @@ export default function PregnancyMonitoring() {
             </FormSection>
 
             <FormSection
-              title="FHSIS B1 – Maternal Assessment and Screening"
+              title="5. CHECK FOR PRE-ECLAMPSIA (C3)"
+              icon={HeartPulse}
+            >
+              <p className="mb-3 text-xs text-gray-500">
+                Record the repeat measurement only when the recommended rest and
+                reassessment have actually been completed. Follow the current
+                clinical protocol for urgent findings.
+              </p>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <FormInput
+                  label="Repeat BP after rest (e.g. 150/95 mmHg)"
+                  value={ancForm.preeclampsia_repeat_bp}
+                  onChange={(value) =>
+                    handleAncChange("preeclampsia_repeat_bp", value)
+                  }
+                />
+                <FormInput
+                  label="Rest duration before repeat BP (minutes)"
+                  type="number"
+                  value={ancForm.preeclampsia_rest_minutes}
+                  onChange={(value) =>
+                    handleAncChange("preeclampsia_rest_minutes", value)
+                  }
+                />
+                <CheckboxField
+                  label="Blood pressure was repeated after rest"
+                  checked={ancForm.preeclampsia_bp_rechecked}
+                  onChange={(value) =>
+                    handleAncChange("preeclampsia_bp_rechecked", value)
+                  }
+                />
+              </div>
+              <div className="mt-4">
+                <FormInput
+                  label="Check protein in urine (- / + / ++)"
+                  value={ancForm.urine_protein}
+                  onChange={(value) => handleAncChange("urine_protein", value)}
+                />
+              </div>
+            </FormSection>
+
+            <FormSection title="6. CHECK FOR ANEMIA (C4)" icon={HeartPulse}>
+              <div className="mb-3 text-sm font-semibold text-gray-800">
+                ASK, CHECK, RECORD
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <FormInput
+                  label="Hgb measured? If so, write down the value (g/dL)"
+                  type="number"
+                  step="0.1"
+                  value={ancForm.hemoglobin}
+                  onChange={(value) => handleAncChange("hemoglobin", value)}
+                />
+                <CheckboxField
+                  label="Do you get tired easily?"
+                  checked={ancForm.anemia_tiredness}
+                  onChange={(value) =>
+                    handleAncChange("anemia_tiredness", value)
+                  }
+                />
+                <CheckboxField
+                  label="Are you breathless (short of breath) during routine household work?"
+                  checked={ancForm.anemia_shortness_of_breath}
+                  onChange={(value) =>
+                    handleAncChange("anemia_shortness_of_breath", value)
+                  }
+                />
+                <CheckboxField
+                  label="Look for conjunctival and palmar pallor. Are they pale?"
+                  checked={ancForm.anemia_pallor}
+                  onChange={(value) => handleAncChange("anemia_pallor", value)}
+                />
+                <CheckboxField
+                  label="Is the RR more than 30/min?"
+                  checked={ancForm.anemia_rr_over_30}
+                  onChange={(value) =>
+                    handleAncChange("anemia_rr_over_30", value)
+                  }
+                />
+              </div>
+            </FormSection>
+
+            <FormSection
+              title="7. DOES THE PATIENT HAVE ONE OF THE FOLLOWING OBSERVED SIGNS OR VOLUNTEERED PROBLEMS?"
+              icon={AlertTriangle}
+            >
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {[
+                  "no_fetal_movement",
+                  "ruptured_membranes",
+                  "fever_or_burning_urination",
+                  "vaginal_discharge",
+                  "coughing_or_breathing_difficulty",
+                  "taking_anti_tb_drugs",
+                  "smoking_alcohol_drug_use",
+                  "history_of_violence",
+                  "signs_of_sti_hiv",
+                ].map((field) => (
+                  <CheckboxField
+                    key={field}
+                    label={booleanLabels[field]}
+                    checked={ancForm[field]}
+                    onChange={(value) => handleAncChange(field, value)}
+                  />
+                ))}
+                <FormTextArea
+                  label="Current medical condition (DM, HPN, TB, Asthma, Cardiac condition) – Specify"
+                  value={ancForm.current_medical_condition}
+                  onChange={(value) =>
+                    handleAncChange("current_medical_condition", value)
+                  }
+                />
+              </div>
+            </FormSection>
+
+            <FormSection
+              title="8. PHYSICAL EXAMINATION FINDING"
+              icon={Stethoscope}
+            >
+              <p className="mb-3 text-sm text-gray-600">
+                Check for Nutrition, Skin, Head and Neck, Heart and Lungs,
+                Breast/Nipple, Extremities, and write down any abnormal
+                findings.
+              </p>
+              <FormTextArea
+                label="Physical Examination Findings"
+                value={ancForm.physical_exam_findings}
+                onChange={(value) =>
+                  handleAncChange("physical_exam_findings", value)
+                }
+              />
+            </FormSection>
+
+            <FormSection
+              title="9. OTHER LABORATORY FINDINGS – FHSIS B1 MATERNAL ASSESSMENT AND SCREENING"
               icon={ClipboardList}
             >
               <p className="mb-3 text-xs text-gray-500">
-                These structured fields are saved to the maternal_assessments
-                table and linked to this ANC visit for FHSIS reporting. Record
-                only services and screening results actually performed.
+                Record other laboratory findings and the additional FHSIS B1
+                maternal assessment and screening data. Structured B1 fields are
+                saved to maternal_assessments and linked to this ANC visit.
+                Record only services and screening results actually performed.
               </p>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -3971,7 +5218,7 @@ export default function PregnancyMonitoring() {
                 </h4>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                    <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                       Td Dose Number
                     </label>
                     <select
@@ -3979,7 +5226,7 @@ export default function PregnancyMonitoring() {
                       onChange={(event) =>
                         handleAncChange("td_dose_number", event.target.value)
                       }
-                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                      className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                     >
                       <option value="">Not recorded</option>
                       {[1, 2, 3, 4, 5].map((dose) => (
@@ -4090,7 +5337,7 @@ export default function PregnancyMonitoring() {
                       className="space-y-3 rounded-lg border border-gray-200 p-3"
                     >
                       <div>
-                        <label className="mb-1 block text-sm font-medium text-gray-700">
+                        <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                           {item.label} Result
                         </label>
                         <select
@@ -4098,7 +5345,7 @@ export default function PregnancyMonitoring() {
                           onChange={(event) =>
                             handleAncChange(item.field, event.target.value)
                           }
-                          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                          className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                         >
                           <option value="">Not recorded</option>
                           <option value="not_done">Not done</option>
@@ -4166,7 +5413,7 @@ export default function PregnancyMonitoring() {
                     }
                   />
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                    <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                       Anemia Classification
                     </label>
                     <select
@@ -4174,7 +5421,7 @@ export default function PregnancyMonitoring() {
                       onChange={(event) =>
                         handleAncChange("anemia_status", event.target.value)
                       }
-                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                      className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                     >
                       <option value="">Not recorded</option>
                       <option value="not_anemic">Not anemic</option>
@@ -4185,7 +5432,7 @@ export default function PregnancyMonitoring() {
                     </select>
                   </div>
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-gray-700">
+                    <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                       Gestational Diabetes Result
                     </label>
                     <select
@@ -4196,7 +5443,7 @@ export default function PregnancyMonitoring() {
                           event.target.value,
                         )
                       }
-                      className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm"
+                      className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 bg-white px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                     >
                       <option value="">Not recorded</option>
                       <option value="not_done">Not done</option>
@@ -4211,45 +5458,47 @@ export default function PregnancyMonitoring() {
             </FormSection>
 
             <FormSection
-              title="Anemia, Infection and Social Assessment"
-              icon={HeartPulse}
+              title="10. ASSESS FOR OTHER PROBLEMS (H1-H4)"
+              icon={ClipboardList}
             >
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                {[
-                  "anemia_tiredness",
-                  "anemia_shortness_of_breath",
-                  "anemia_pallor",
-                  "taking_anti_tb_drugs",
-                  "smoking_alcohol_drug_use",
-                  "history_of_violence",
-                  "signs_of_sti_hiv",
-                ].map((field) => (
-                  <CheckboxField
-                    key={field}
-                    label={booleanLabels[field]}
-                    checked={ancForm[field]}
-                    onChange={(value) => handleAncChange(field, value)}
-                  />
-                ))}
+              <p className="mb-3 text-xs text-gray-500">
+                Document the specific concern, support required, and action or
+                referral taken. Do not assume a special-needs category if it has
+                not been assessed.
+              </p>
+              <CheckboxField
+                label="Special needs identified"
+                checked={ancForm.special_needs_identified}
+                onChange={(value) =>
+                  handleAncChange("special_needs_identified", value)
+                }
+              />
+              <div className="mt-3">
+                <FormTextArea
+                  label="Special needs / assessment details"
+                  value={ancForm.special_needs_assessment}
+                  onChange={(value) =>
+                    handleAncChange("special_needs_assessment", value)
+                  }
+                />
               </div>
             </FormSection>
 
-            <FormSection title="Counseling and Services" icon={ClipboardList}>
+            <FormSection
+              title="11. INFORM AND COUNSEL ON HIV (G2-G3)"
+              icon={ClipboardList}
+            >
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                {[
-                  "hiv_counseling",
-                  "infant_feeding_counseling",
-                  "tetanus_toxoid",
-                  "iron_folate_given",
-                  "oral_care_done",
-                ].map((field) => (
-                  <CheckboxField
-                    key={field}
-                    label={booleanLabels[field]}
-                    checked={ancForm[field]}
-                    onChange={(value) => handleAncChange(field, value)}
-                  />
-                ))}
+                {["hiv_counseling", "infant_feeding_counseling"].map(
+                  (field) => (
+                    <CheckboxField
+                      key={field}
+                      label={booleanLabels[field]}
+                      checked={ancForm[field]}
+                      onChange={(value) => handleAncChange(field, value)}
+                    />
+                  ),
+                )}
               </div>
               <div className="mt-4">
                 <FormInput
@@ -4262,11 +5511,29 @@ export default function PregnancyMonitoring() {
               </div>
             </FormSection>
 
-            {/* ASSESSMENT TEMPLATE LIBRARY + TEXT FIELDS */}
-            <FormSection
-              title="Assessment, Advice and Management"
-              icon={FileText}
-            >
+            <FormSection title="12. PREVENTIVE MEASURE (C12)" icon={HeartPulse}>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <CheckboxField
+                  label="Tetanus toxoid given (TT1-TT5); specify dose above"
+                  checked={ancForm.tetanus_toxoid}
+                  onChange={(value) => handleAncChange("tetanus_toxoid", value)}
+                />
+                <CheckboxField
+                  label="No. of Iron / Folate tablets given"
+                  checked={ancForm.iron_folate_given}
+                  onChange={(value) =>
+                    handleAncChange("iron_folate_given", value)
+                  }
+                />
+                <CheckboxField
+                  label="Oral Health (Examination and prophylaxis, at least once)"
+                  checked={ancForm.oral_care_done}
+                  onChange={(value) => handleAncChange("oral_care_done", value)}
+                />
+              </div>
+            </FormSection>
+
+            <FormSection title="13. ADVICE / COUNSELLING" icon={FileText}>
               <div className="mb-5 rounded-lg border border-blue-200 bg-blue-50 p-4">
                 <div className="mb-2 flex items-center gap-2">
                   <BookOpen size={18} className="text-blue-700" />
@@ -4292,7 +5559,7 @@ export default function PregnancyMonitoring() {
                       }));
                     }
                   }}
-                  className="w-full rounded-lg border border-blue-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                  className="min-h-[50px] w-full rounded-lg border-2 border-blue-200 bg-white px-4 py-3 text-base outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-200"
                 >
                   <option value="">Choose a template...</option>
                   {assessmentTemplates.map((template) => (
@@ -4312,25 +5579,78 @@ export default function PregnancyMonitoring() {
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {textAreaFields.map(([field, label]) => (
-                  <FormTextArea
-                    key={field}
-                    label={label}
-                    value={ancForm[field]}
-                    onChange={(value) => handleAncChange(field, value)}
-                  />
-                ))}
+                {textAreaFields
+                  .filter(([field]) =>
+                    [
+                      "self_care_advice",
+                      "nutrition_advice",
+                      "routine_followup_advice",
+                      "labor_danger_signs_advice",
+                      "breastfeeding_advice",
+                      "newborn_screening_advice",
+                    ].includes(field),
+                  )
+                  .map(([field, label]) => (
+                    <FormTextArea
+                      key={field}
+                      label={label}
+                      value={ancForm[field]}
+                      onChange={(value) => handleAncChange(field, value)}
+                    />
+                  ))}
               </div>
+            </FormSection>
 
-              <div className="mt-4">
+            <FormSection
+              title="14. DEVELOP AND ATTACH BIRTH AND EMERGENCY PLAN (C14) (M3)"
+              icon={ClipboardList}
+            >
+              <FormTextArea
+                label="Birth and Emergency Plan"
+                value={ancForm.birth_emergency_plan}
+                onChange={(value) =>
+                  handleAncChange("birth_emergency_plan", value)
+                }
+              />
+            </FormSection>
+
+            <FormSection
+              title="15. OVERALL ASSESSMENT AND MANAGEMENT (Treatment/Advice)"
+              icon={FileText}
+            >
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormTextArea
+                  label="Overall Assessment"
+                  value={ancForm.overall_assessment}
+                  onChange={(value) =>
+                    handleAncChange("overall_assessment", value)
+                  }
+                />
+                <FormTextArea
+                  label="Management (Treatment/Advice)"
+                  value={ancForm.management_advice}
+                  onChange={(value) =>
+                    handleAncChange("management_advice", value)
+                  }
+                />
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
                 <FormInput
-                  label="Next Visit Date"
+                  label="Date of Next Visit (agreed upon with the woman)"
                   type="date"
                   value={ancForm.next_visit_date}
                   onChange={(value) =>
                     handleAncChange("next_visit_date", value)
                   }
                 />
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                  <p className="text-xs text-gray-500">Assessment done by</p>
+                  <p className="mt-1 text-sm font-semibold text-gray-800">
+                    {fullName(user) !== "Unknown"
+                      ? fullName(user)
+                      : user?.username || user?.email || "Signed-in Midwife"}
+                  </p>
+                </div>
               </div>
             </FormSection>
 
@@ -4383,13 +5703,13 @@ export default function PregnancyMonitoring() {
             </div>
 
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
+              <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                 Referral Status
               </label>
               <select
                 value={referralStatus}
                 onChange={(e) => setReferralStatus(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               >
                 <option value="pending">Pending</option>
                 <option value="reviewed">Reviewed</option>
@@ -4399,14 +5719,14 @@ export default function PregnancyMonitoring() {
             </div>
 
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
+              <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                 Clinical Review Notes
               </label>
               <textarea
                 rows={5}
                 value={referralNotes}
                 onChange={(e) => setReferralNotes(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                 placeholder="Enter assessment, action taken, or follow-up notes..."
               />
             </div>
@@ -4433,7 +5753,7 @@ export default function PregnancyMonitoring() {
           <form onSubmit={saveOutcome} className="space-y-5">
             <DraftStatus status={draftStatus} onDiscard={discardActiveDraft} />
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
+              <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
                 Pregnancy Status
               </label>
               <select
@@ -4444,7 +5764,7 @@ export default function PregnancyMonitoring() {
                     status: e.target.value,
                   }))
                 }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm"
+                className="min-h-[50px] w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-base text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               >
                 {statusOptions.map(([value, label]) => (
                   <option key={value} value={value}>
@@ -4638,6 +5958,66 @@ export default function PregnancyMonitoring() {
                 setOutcomeForm((prev) => ({ ...prev, delivery_remarks: value }))
               }
             />
+
+            <section className="space-y-3 rounded-xl border border-pink-200 bg-pink-50/40 p-4">
+              <h3 className="font-semibold text-gray-800">
+                Early Breastfeeding Initiation
+              </h3>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(outcomeForm.breastfeeding_initiated)}
+                  onChange={(e) =>
+                    setOutcomeForm((prev) => ({
+                      ...prev,
+                      breastfeeding_initiated: e.target.checked,
+                    }))
+                  }
+                />
+                Breastfeeding initiated after birth
+              </label>
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="text-sm">
+                  Date and time initiated
+                  <input
+                    type="datetime-local"
+                    value={outcomeForm.breastfeeding_initiation_datetime || ""}
+                    onChange={(e) =>
+                      setOutcomeForm((prev) => ({
+                        ...prev,
+                        breastfeeding_initiation_datetime: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded border p-2"
+                  />
+                </label>
+                <label className="text-sm">
+                  Initiation timing
+                  <select
+                    value={outcomeForm.breastfeeding_initiation_type || ""}
+                    onChange={(e) =>
+                      setOutcomeForm((prev) => ({
+                        ...prev,
+                        breastfeeding_initiation_type: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded border p-2"
+                  >
+                    <option value="">Not recorded</option>
+                    <option value="within_1_hour">
+                      Within 1 hour after birth
+                    </option>
+                    <option value="after_1_hour">After 1 hour</option>
+                    <option value="not_initiated">Not initiated</option>
+                  </select>
+                </label>
+              </div>
+              <p className="text-xs text-gray-500">
+                Record actual initiation time where known. Do not infer
+                initiation from breastfeeding advice or exclusive breastfeeding
+                status.
+              </p>
+            </section>
 
             <section className="space-y-3 rounded-xl border p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4866,6 +6246,49 @@ export default function PregnancyMonitoring() {
    REUSABLE COMPONENTS
 ========================================================= */
 
+function Pagination({
+  currentPage,
+  totalItems,
+  pageSize = 8,
+  onPageChange,
+  label = "Records",
+}) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (totalItems <= pageSize) return null;
+
+  const start = (currentPage - 1) * pageSize + 1;
+  const end = Math.min(currentPage * pageSize, totalItems);
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <p className="text-xs text-gray-500" aria-live="polite">
+        Showing {start}-{end} of {totalItems} {label.toLowerCase()}
+      </p>
+      <div className="flex items-center justify-between gap-2 sm:justify-end">
+        <button
+          type="button"
+          onClick={() => onPageChange((page) => Math.max(1, page - 1))}
+          disabled={currentPage <= 1}
+          className="min-h-9 rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <span className="min-w-20 text-center text-xs font-medium text-gray-600">
+          Page {currentPage} of {totalPages}
+        </span>
+        <button
+          type="button"
+          onClick={() => onPageChange((page) => Math.min(totalPages, page + 1))}
+          disabled={currentPage >= totalPages}
+          className="min-h-9 rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function StatCard({ title, value, icon: Icon, iconClass }) {
   return (
     <div className="rounded-xl border bg-white p-5 shadow-sm">
@@ -4897,10 +6320,14 @@ function InfoItem({ label, value }) {
 
 function FormSection({ title, icon: Icon, children }) {
   return (
-    <section className="rounded-xl border bg-gray-50 p-5">
-      <div className="mb-4 flex items-center gap-2">
-        <Icon size={18} className="text-blue-600" />
-        <h3 className="font-semibold text-gray-800">{title}</h3>
+    <section className="rounded-xl border-2 border-gray-200 bg-white p-5 shadow-sm sm:p-6">
+      <div className="mb-5 flex items-center gap-3 border-b-2 border-blue-100 pb-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-lg font-extrabold text-blue-800">
+          <Icon size={22} />
+        </span>
+        <h3 className="text-lg font-bold leading-snug text-gray-900 sm:text-xl">
+          {title}
+        </h3>
       </div>
       {children}
     </section>
@@ -4919,7 +6346,7 @@ function FormInput({
 }) {
   return (
     <div>
-      <label className="mb-1 block text-sm font-medium text-gray-700">
+      <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
         {label}
       </label>
       <input
@@ -4930,7 +6357,7 @@ function FormInput({
         step={step}
         placeholder={placeholder}
         readOnly={readOnly}
-        className={`w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition ${
+        className={`min-h-[50px] w-full rounded-lg border-2 border-gray-300 px-4 py-3 text-base outline-none transition focus:ring-2 focus:ring-blue-200 ${
           readOnly
             ? "cursor-not-allowed bg-gray-100 text-gray-600"
             : "bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -4943,14 +6370,14 @@ function FormInput({
 function FormTextArea({ label, value, onChange }) {
   return (
     <div>
-      <label className="mb-1 block text-sm font-medium text-gray-700">
+      <label className="mb-2 block text-base font-semibold leading-snug text-gray-900">
         {label}
       </label>
       <textarea
         rows={4}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+        className="min-h-[120px] w-full rounded-lg border-2 border-gray-300 bg-white px-4 py-3 text-base leading-relaxed outline-none transition focus:border-blue-600 focus:ring-2 focus:ring-blue-200"
       />
     </div>
   );
@@ -4958,14 +6385,16 @@ function FormTextArea({ label, value, onChange }) {
 
 function CheckboxField({ label, checked, onChange }) {
   return (
-    <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 hover:bg-gray-50">
+    <label className="flex min-h-[56px] cursor-pointer items-center gap-4 rounded-xl border-2 border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
       <input
         type="checkbox"
         checked={Boolean(checked)}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+        className="h-6 w-6 shrink-0 rounded border-2 border-gray-400 text-blue-700 focus:ring-2 focus:ring-blue-500"
       />
-      <span className="text-sm text-gray-700">{label}</span>
+      <span className="text-base font-medium leading-snug text-gray-900">
+        {label}
+      </span>
     </label>
   );
 }
@@ -4992,7 +6421,7 @@ function Modal({ title, children, onClose, large = false }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div
-        className={`flex max-h-[95vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ${large ? "max-w-7xl" : "max-w-2xl"}`}
+        className={`flex max-h-[95vh] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ${large ? "max-w-[1600px]" : "max-w-2xl"}`}
       >
         <div className="flex items-center justify-between border-b px-5 py-4">
           <h2 className="text-lg font-bold text-gray-800">{title}</h2>
@@ -5004,7 +6433,7 @@ function Modal({ title, children, onClose, large = false }) {
             <X size={19} />
           </button>
         </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        <div className="overflow-y-auto p-4 sm:p-7">{children}</div>
       </div>
     </div>
   );
@@ -5015,6 +6444,581 @@ function pregnancyClosed(p) {
 }
 function postpartumEligible(p) {
   return pregnancyClosed(p) && Boolean(p.date_of_delivery);
+}
+
+function calculateAgeAtDeath(birthDate, deathDate) {
+  if (!birthDate || !deathDate) return null;
+  const birth = new Date(`${String(birthDate).slice(0, 10)}T00:00:00Z`);
+  const death = new Date(`${String(deathDate).slice(0, 10)}T00:00:00Z`);
+  if (
+    Number.isNaN(birth.getTime()) ||
+    Number.isNaN(death.getTime()) ||
+    death < birth
+  )
+    return null;
+  let age = death.getUTCFullYear() - birth.getUTCFullYear();
+  const beforeBirthday =
+    death.getUTCMonth() < birth.getUTCMonth() ||
+    (death.getUTCMonth() === birth.getUTCMonth() &&
+      death.getUTCDate() < birth.getUTCDate());
+  if (beforeBirthday) age -= 1;
+  return age;
+}
+
+function MaternalDeathSection({ pregnancy, user, online }) {
+  const resident = pregnancy?.resident || {};
+  const [records, setRecords] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [verifyingId, setVerifyingId] = useState(null);
+  const [showForm, setShowForm] = useState(false);
+  const [editingRecord, setEditingRecord] = useState(null);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [form, setForm] = useState({
+    date_of_death: "",
+    maternal_death_classification: "unspecified",
+    cause_of_death: "",
+    place_of_death: "",
+    source_of_information: "",
+    remarks: "",
+  });
+
+  const loadRecords = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      if (!online)
+        throw new Error(
+          "Connect to the internet to view maternal death records.",
+        );
+      const { data, error: queryError } = await supabase
+        .from("mortality_records")
+        .select("*")
+        .eq("pregnant_woman_id", pregnancy.id)
+        .eq("death_category", "maternal")
+        .order("date_of_death", { ascending: false });
+      if (queryError) throw queryError;
+      setRecords(data || []);
+    } catch (e) {
+      setError(e?.message || "Unable to load maternal death records.");
+    } finally {
+      setLoading(false);
+    }
+  }, [pregnancy.id, online]);
+
+  useEffect(() => {
+    loadRecords();
+  }, [loadRecords]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!online || saving) return;
+    setError("");
+    setSuccess("");
+
+    if (!resident?.id || !resident?.birth_date || !resident?.sex) {
+      setError(
+        "The linked resident record must have a birth date and sex before a maternal death can be recorded.",
+      );
+      return;
+    }
+    if (!form.date_of_death) {
+      setError("Enter the date of death.");
+      return;
+    }
+    if (form.date_of_death > new Date().toISOString().slice(0, 10)) {
+      setError("Date of death cannot be in the future.");
+      return;
+    }
+    if (!form.cause_of_death.trim()) {
+      setError("Enter the cause of death.");
+      return;
+    }
+    if (editingRecord && editingRecord.verification_status !== "pending") {
+      setError(
+        "Only pending maternal death records can be edited. Verified records are locked.",
+      );
+      return;
+    }
+    if (
+      !editingRecord &&
+      records.some((row) => row.verification_status !== "rejected")
+    ) {
+      setError(
+        "A maternal death record already exists for this pregnancy. Refresh the records or review the existing entry instead of creating a duplicate.",
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const editableValues = {
+        date_of_death: form.date_of_death,
+        age_at_death_years: calculateAgeAtDeath(
+          resident.birth_date,
+          form.date_of_death,
+        ),
+        maternal_death_classification:
+          form.maternal_death_classification || "unspecified",
+        cause_of_death: form.cause_of_death.trim(),
+        place_of_death: form.place_of_death.trim() || null,
+        source_of_information: form.source_of_information.trim() || null,
+        remarks: form.remarks.trim() || null,
+        updated_at: new Date().toISOString(),
+      };
+      let data;
+      if (editingRecord) {
+        const result = await supabase
+          .from("mortality_records")
+          .update(editableValues)
+          .eq("id", editingRecord.id)
+          .eq("pregnant_woman_id", pregnancy.id)
+          .eq("death_category", "maternal")
+          .eq("verification_status", "pending")
+          .select("*")
+          .maybeSingle();
+        if (result.error) throw result.error;
+        if (!result.data)
+          throw new Error(
+            "The record was not updated. It may no longer be pending.",
+          );
+        data = result.data;
+      } else {
+        const result = await supabase
+          .from("mortality_records")
+          .insert({
+            resident_id: resident.id,
+            pregnant_woman_id: pregnancy.id,
+            child_health_record_id: null,
+            deceased_name: fullName(resident),
+            sex: resident.sex,
+            date_of_birth: resident.birth_date,
+            ...editableValues,
+            death_category: "maternal",
+            verification_status: "pending",
+            verified_by: null,
+            verified_at: null,
+            recorded_by: user?.id || null,
+          })
+          .select("*")
+          .single();
+        if (result.error) throw result.error;
+        data = result.data;
+      }
+      setRecords((previous) =>
+        editingRecord
+          ? previous.map((row) =>
+              String(row.id) === String(data.id) ? data : row,
+            )
+          : [data, ...previous],
+      );
+      setEditingRecord(null);
+      setForm({
+        date_of_death: "",
+        maternal_death_classification: "unspecified",
+        cause_of_death: "",
+        place_of_death: "",
+        source_of_information: "",
+        remarks: "",
+      });
+      setShowForm(false);
+      setSuccess(
+        editingRecord
+          ? "Pending maternal death record updated."
+          : "Maternal death record saved and marked Pending Verification.",
+      );
+    } catch (e) {
+      setError(e?.message || "Unable to save maternal death record.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const editPendingRecord = (record) => {
+    if (!online || record?.verification_status !== "pending") return;
+    setEditingRecord(record);
+    setForm({
+      date_of_death: record.date_of_death || "",
+      maternal_death_classification:
+        record.maternal_death_classification || "unspecified",
+      cause_of_death: record.cause_of_death || "",
+      place_of_death: record.place_of_death || "",
+      source_of_information: record.source_of_information || "",
+      remarks: record.remarks || "",
+    });
+    setError("");
+    setSuccess("");
+    setShowForm(true);
+  };
+
+  const verifyRecord = async (record) => {
+    if (!online || verifyingId) return;
+    if (
+      !window.confirm(
+        "Verify this maternal death record? Only verify after checking the source information and supporting documentation.",
+      )
+    )
+      return;
+    setVerifyingId(record.id);
+    setError("");
+    setSuccess("");
+    try {
+      const { data, error: updateError } = await supabase
+        .from("mortality_records")
+        .update({
+          verification_status: "verified",
+          verified_by: user?.id || null,
+          verified_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", record.id)
+        .eq("pregnant_woman_id", pregnancy.id)
+        .eq("death_category", "maternal")
+        .eq("verification_status", "pending")
+        .select("*")
+        .single();
+      if (updateError) throw updateError;
+      setRecords((previous) =>
+        previous.map((row) => (row.id === data.id ? data : row)),
+      );
+      setSuccess("Maternal death record verified.");
+    } catch (e) {
+      setError(e?.message || "Unable to verify maternal death record.");
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const hasOpenRecord = records.some(
+    (row) => row.verification_status !== "rejected",
+  );
+
+  return (
+    <section className="space-y-4 rounded-xl border border-rose-200 bg-white p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <HeartPulse size={19} className="text-rose-600" />
+            <h3 className="font-semibold text-gray-800">
+              Maternal Death Record
+            </h3>
+          </div>
+          <p className="mt-1 text-sm text-gray-500">
+            Record a maternal death linked to this woman's pregnancy. New
+            entries require verification.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={loadRecords}
+            disabled={!online || loading}
+            className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50"
+          >
+            <RefreshCw size={14} className="mr-1 inline" /> Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setSuccess("");
+              if (showForm) {
+                setShowForm(false);
+                setEditingRecord(null);
+              } else {
+                setEditingRecord(null);
+                setForm({
+                  date_of_death: "",
+                  maternal_death_classification: "unspecified",
+                  cause_of_death: "",
+                  place_of_death: "",
+                  source_of_information: "",
+                  remarks: "",
+                });
+                setShowForm(true);
+              }
+            }}
+            disabled={!online || hasOpenRecord}
+            className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Plus size={14} /> Record Maternal Death
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 rounded-lg bg-rose-50 p-4 text-sm sm:grid-cols-2">
+        <div>
+          <span className="text-gray-500">Mother</span>
+          <p className="font-semibold text-gray-900">{fullName(resident)}</p>
+        </div>
+        <div>
+          <span className="text-gray-500">Linked pregnancy record</span>
+          <p className="font-semibold text-gray-900">#{pregnancy.id}</p>
+        </div>
+      </div>
+
+      {!online && (
+        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          Maternal death records require an internet connection and are not
+          saved offline.
+        </p>
+      )}
+      {error && (
+        <p
+          role="alert"
+          className="rounded-lg bg-red-50 p-3 text-sm text-red-700"
+        >
+          {error}
+        </p>
+      )}
+      {success && (
+        <p
+          role="status"
+          className="rounded-lg bg-green-50 p-3 text-sm text-green-700"
+        >
+          {success}
+        </p>
+      )}
+
+      {showForm && (
+        <form
+          onSubmit={submit}
+          className="space-y-4 rounded-lg border border-rose-100 p-4"
+        >
+          <h4 className="font-semibold text-gray-900">
+            New Maternal Death Entry
+          </h4>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="text-sm font-medium text-gray-700">
+              Date of Death *
+              <input
+                type="date"
+                max={new Date().toISOString().slice(0, 10)}
+                required
+                value={form.date_of_death}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    date_of_death: e.target.value,
+                  }))
+                }
+                className="mt-1 min-h-11 w-full rounded-lg border px-3 py-2"
+              />
+            </label>
+            <label className="text-sm font-medium text-gray-700">
+              Maternal Death Classification *
+              <select
+                required
+                value={form.maternal_death_classification}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    maternal_death_classification: e.target.value,
+                  }))
+                }
+                className="mt-1 min-h-11 w-full rounded-lg border px-3 py-2"
+              >
+                <option value="direct">Direct</option>
+                <option value="indirect">Indirect</option>
+                <option value="late">Late</option>
+                <option value="unspecified">Unspecified / For Review</option>
+              </select>
+            </label>
+            <label className="text-sm font-medium text-gray-700 sm:col-span-2">
+              Cause of Death *
+              <textarea
+                required
+                rows={2}
+                value={form.cause_of_death}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    cause_of_death: e.target.value,
+                  }))
+                }
+                placeholder="Enter the documented cause of death."
+                className="mt-1 w-full rounded-lg border px-3 py-2"
+              />
+            </label>
+            <label className="text-sm font-medium text-gray-700">
+              Place of Death
+              <input
+                value={form.place_of_death}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    place_of_death: e.target.value,
+                  }))
+                }
+                placeholder="Hospital, health facility, home, etc."
+                className="mt-1 min-h-11 w-full rounded-lg border px-3 py-2"
+              />
+            </label>
+            <label className="text-sm font-medium text-gray-700">
+              Source of Information
+              <input
+                value={form.source_of_information}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    source_of_information: e.target.value,
+                  }))
+                }
+                placeholder="Death certificate, facility report, informant..."
+                className="mt-1 min-h-11 w-full rounded-lg border px-3 py-2"
+              />
+            </label>
+            <label className="text-sm font-medium text-gray-700 sm:col-span-2">
+              Remarks
+              <textarea
+                rows={2}
+                value={form.remarks}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, remarks: e.target.value }))
+                }
+                className="mt-1 w-full rounded-lg border px-3 py-2"
+              />
+            </label>
+          </div>
+          <p className="text-xs text-gray-500">
+            The mother's name, sex, date of birth, resident ID, and pregnancy ID
+            are taken from the existing records. The age at death is calculated
+            automatically.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditingRecord(null);
+              }}
+              className="rounded-lg border px-4 py-2 text-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !online}
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              <Save size={15} />{" "}
+              {saving
+                ? "Saving..."
+                : editingRecord
+                  ? "Update Pending Record"
+                  : "Save Pending Record"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {loading ? (
+        <p className="text-sm text-gray-500">
+          Loading maternal death records...
+        </p>
+      ) : records.length === 0 ? (
+        <p className="rounded-lg border border-dashed p-4 text-sm text-gray-500">
+          No maternal death record has been entered for this pregnancy.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {records.map((record) => (
+            <article key={record.id} className="rounded-lg border p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-gray-900">
+                  Date of Death: {formatDate(record.date_of_death)}
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    record.verification_status === "verified"
+                      ? "bg-green-100 text-green-800"
+                      : record.verification_status === "rejected"
+                        ? "bg-red-100 text-red-800"
+                        : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {record.verification_status === "verified"
+                    ? "Verified"
+                    : record.verification_status === "rejected"
+                      ? "Rejected"
+                      : "Pending Verification"}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                <InfoItem
+                  label="Classification"
+                  value={record.maternal_death_classification || "Unspecified"}
+                />
+                <InfoItem
+                  label="Age at Death"
+                  value={
+                    record.age_at_death_years == null
+                      ? "—"
+                      : `${record.age_at_death_years} years`
+                  }
+                />
+                <InfoItem
+                  label="Cause of Death"
+                  value={record.cause_of_death || "—"}
+                />
+                <InfoItem
+                  label="Place of Death"
+                  value={record.place_of_death || "—"}
+                />
+                <InfoItem
+                  label="Source"
+                  value={record.source_of_information || "—"}
+                />
+                <InfoItem
+                  label="Recorded"
+                  value={
+                    record.recorded_at
+                      ? new Date(record.recorded_at).toLocaleString("en-PH")
+                      : "—"
+                  }
+                />
+              </div>
+              {record.remarks && (
+                <p className="mt-2 whitespace-pre-wrap text-sm text-gray-600">
+                  Remarks: {record.remarks}
+                </p>
+              )}
+              {record.verification_status === "verified" && (
+                <p className="mt-3 text-right text-xs text-gray-500">
+                  Verified record — editing is locked.
+                </p>
+              )}
+              {record.verification_status === "pending" &&
+                user?.role === "midwife" && (
+                  <div className="mt-3 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => editPendingRecord(record)}
+                      disabled={!online || saving || verifyingId === record.id}
+                      className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 disabled:opacity-50"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => verifyRecord(record)}
+                      disabled={!online || verifyingId === record.id}
+                      className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      <CheckCircle2 size={14} />{" "}
+                      {verifyingId === record.id
+                        ? "Verifying..."
+                        : "Verify Record"}
+                    </button>
+                  </div>
+                )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function PostpartumReview({ pregnancy, user, online }) {
@@ -5034,6 +7038,8 @@ function PostpartumReview({ pregnancy, user, online }) {
     vitamin_a_given: false,
     vitamin_a_dose_iu: "",
     vitamin_a_date: "",
+    pnv4_given: false,
+    pnv4_date: "",
     notes: "",
   });
   const [supplementBusy, setSupplementBusy] = useState(false);
@@ -5122,12 +7128,20 @@ function PostpartumReview({ pregnancy, user, online }) {
       vitamin_a_given: existing.vitamin_a_given ?? false,
       vitamin_a_dose_iu: existing.vitamin_a_dose_iu ?? "",
       vitamin_a_date: existing.vitamin_a_date || "",
+      pnv4_given: existing.pnv4_given ?? false,
+      pnv4_date: existing.pnv4_date || "",
       notes: existing.notes || "",
     });
   };
   const saveSupplementation = async (e) => {
     e.preventDefault();
     if (!canReview || !online || supplementBusy || !supplementTarget) return;
+    if (supplementForm.vitamin_a_given && !supplementForm.vitamin_a_date) {
+      setError(
+        "Enter the Vitamin A administration date when Vitamin A is marked as given.",
+      );
+      return;
+    }
     setSupplementBusy(true);
     setError("");
     try {
@@ -5146,7 +7160,13 @@ function PostpartumReview({ pregnancy, user, online }) {
           supplementForm.vitamin_a_dose_iu === ""
             ? null
             : Number(supplementForm.vitamin_a_dose_iu),
-        vitamin_a_date: supplementForm.vitamin_a_date || null,
+        // A date is stored only when Vitamin A was actually administered.
+        // The required-date validation above prevents TRUE + NULL records.
+        vitamin_a_date: supplementForm.vitamin_a_given
+          ? supplementForm.vitamin_a_date
+          : null,
+        pnv4_given: Boolean(supplementForm.pnv4_given),
+        pnv4_date: supplementForm.pnv4_date || null,
         notes: supplementForm.notes.trim() || null,
         recorded_by: user?.id || null,
         updated_at: new Date().toISOString(),
@@ -5370,6 +7390,9 @@ function PostpartumReview({ pregnancy, user, online }) {
                 setSupplementForm((prev) => ({
                   ...prev,
                   vitamin_a_given: e.target.checked,
+                  // Clear the administration date when the supplement is
+                  // changed to "not given", so the database receives NULL.
+                  vitamin_a_date: e.target.checked ? prev.vitamin_a_date : "",
                 }))
               }
             />{" "}
@@ -5396,13 +7419,52 @@ function PostpartumReview({ pregnancy, user, online }) {
               <input
                 type="date"
                 value={supplementForm.vitamin_a_date}
+                required={Boolean(supplementForm.vitamin_a_given)}
+                disabled={!supplementForm.vitamin_a_given}
                 onChange={(e) =>
                   setSupplementForm((prev) => ({
                     ...prev,
                     vitamin_a_date: e.target.value,
                   }))
                 }
-                className="mt-1 block w-full rounded border p-2"
+                className="mt-1 block w-full rounded border p-2 disabled:bg-gray-100 disabled:text-gray-400"
+              />
+              {supplementForm.vitamin_a_given && (
+                <span className="mt-1 block text-xs text-red-600">
+                  Required when Vitamin A is marked as given.
+                </span>
+              )}
+            </label>
+          </div>
+          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/40 p-3">
+            <h4 className="font-semibold text-sm text-gray-800">
+              PNV4 Administration
+            </h4>
+            <label className="mt-2 flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={Boolean(supplementForm.pnv4_given)}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    pnv4_given: e.target.checked,
+                  }))
+                }
+              />
+              PNV4 given
+            </label>
+            <label className="mt-2 block text-sm">
+              PNV4 administration date
+              <input
+                type="date"
+                value={supplementForm.pnv4_date || ""}
+                onChange={(e) =>
+                  setSupplementForm((prev) => ({
+                    ...prev,
+                    pnv4_date: e.target.value,
+                  }))
+                }
+                className="mt-1 w-full rounded border p-2"
               />
             </label>
           </div>

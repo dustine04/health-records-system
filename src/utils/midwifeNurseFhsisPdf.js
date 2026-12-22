@@ -70,14 +70,14 @@ const FP_ROWS = [
   ["d.2 Pills-COC - Total", 1, ["coc"]],
   ["e. Injectables (DMPA/POD) - Total", 0, ["dmpa"]],
   ["f. Implant - Total", 0, ["implant"]],
-  ["g. IUD (IUD-I and IUD-PP) - Total", 0, ["iud"]],
-  ["g.1 IUD-I - Total", 1, null],
-  ["g.2 IUD-PP - Total", 1, null],
+  ["g. IUD (IUD-I and IUD-PP) - Total", 0, ["iud_i", "iud_pp", "iud"]],
+  ["g.1 IUD-I - Total", 1, ["iud_i"]],
+  ["g.2 IUD-PP - Total", 1, ["iud_pp"]],
   ["h. NFP-LAM - Total", 0, ["lam"]],
-  ["i. NFP-BBT - Total", 0, null],
-  ["j. NFP-CMM - Total", 0, null],
-  ["k. NFP-STM - Total", 0, null],
-  ["l. NFP-SDM - Total", 0, null],
+  ["i. NFP-BBT - Total", 0, ["bbt"]],
+  ["j. NFP-CMM - Total", 0, ["cmm"]],
+  ["k. NFP-STM - Total", 0, ["stm"]],
+  ["l. NFP-SDM - Total", 0, ["sdm"]],
   ["m. Total Current Users", 0, "ALL"],
 ];
 
@@ -90,7 +90,13 @@ const ALL_FP_METHODS = [
   "dmpa",
   "implant",
   "iud",
+  "iud_i",
+  "iud_pp",
   "lam",
+  "bbt",
+  "cmm",
+  "stm",
+  "sdm",
 ];
 
 // Column group index inside the A2 table -> BHW family_planning group
@@ -144,6 +150,9 @@ const B1_ROWS = [
     0,
     ["maternal", "subsequent_pregnancy_td3"],
   ),
+  // Completion indicators intentionally remain blank: the source schema stores
+  // whether supplementation was given and tablet quantities, but no approved
+  // completion threshold/dose schedule is defined in this application.
   R(
     "5. No. of pregnant women who completed the dose of iron with folic acid supplementation - Total",
   ),
@@ -197,6 +206,8 @@ const B2_ROWS = [
   { ...R("24d. No. of abortion/miscarriage - Total", 0, ["maternalDelivery", "deliveries", "miscarriage_abortion"]), ageKey: "miscarriage_abortion" },
   S("B3. Postpartum and Newborn Care"),
   { ...R("25. No. of postpartum women together with their newborn who completed at least 2 postpartum check-ups - Total", 0, ["maternalDelivery", "postpartum", "women_with_2_checkups"]), ageKey: "postpartum_2_checkups" },
+  // Postpartum IFA completion also remains blank until an official completion
+  // threshold is configured; a single recorded administration is not completion.
   R("26. No. of postpartum women who completed iron with folic acid supplementation - Total"),
   { ...R("27. No. of postpartum women with Vitamin A supplementation - Total", 0, ["maternalDelivery", "postpartum", "vitamin_a_given"]), ageKey: "postpartum_vitamin_a" },
 ];
@@ -223,32 +234,41 @@ const C_ROWS = [
   R("15. MCV 2 - Total", 0, ["childCare", "immunization", "mcv_2", "total"]),
   R("16. FIC - Total", 0, ["bns", "immunization", "fic"]),
   R("17. CIC - Total", 0, ["bns", "immunization", "cic"]),
-  R("18. Td, Grade 1 (November) - Total"),
-  R("19. MR, Grade 1 (November) - Total"),
-  R("20. Td, Grade 7 (November) - Total"),
-  R("21. MR, Grade 7 (November) - Total"),
+  // School-aged immunization totals are supplied by the report component.
+  // Each indicator object must contain { male, female, total }.
+  R(
+    "18. Td, Grade 1 ({REPORTING_MONTH}) - Total",
+    0,
+    ["childCare", "school_immunization", "td_grade_1", "total"],
+  ),
+  R(
+    "19. MR, Grade 1 ({REPORTING_MONTH}) - Total",
+    0,
+    ["childCare", "school_immunization", "mr_grade_1", "total"],
+  ),
+  R(
+    "20. Td, Grade 7 ({REPORTING_MONTH}) - Total",
+    0,
+    ["childCare", "school_immunization", "td_grade_7", "total"],
+  ),
+  R(
+    "21. MR, Grade 7 ({REPORTING_MONTH}) - Total",
+    0,
+    ["childCare", "school_immunization", "mr_grade_7", "total"],
+  ),
   S("C2. Nutrition Services for Infants and Children"),
-  R(
-    "22. Newborns initiated on breastfeeding immediately after birth lasting to 90 minutes - Total",
-    0,
-    ["breastfeeding", "initiated_breastfeeding"],
-  ),
-  R("23. Preterm/LBW infants given iron supplementation - Total"),
-  R(
-    "24. Infants exclusively breastfed until 6th month - Total",
-    0,
-    ["breastfeeding", "exclusively_breastfed"],
-  ),
-  R(
-    "25. Infants 6 mos. old initiated to comp. feeding w/ continued breastfeeding - Total",
-  ),
-  R(
-    "26. Infants 6 mos. old initiated to complementary feeding but no longer or never been breastfed - Total",
-  ),
-  R("27. Infants 6-11 mos. given 1 dose of Vit. A 100,000 I.U. - Total"),
-  R("28. Children 12-59 mos. old given 2 doses of Vit. A 200,000 I.U. - Total"),
-  R("29. Infant 6-11 months old who completed MNP supplementation - Total"),
-  R("30. Children 12-23 mos. who completed MNP supplementation - Total"),
+  // Blank: the current source tables do not store breastfeeding initiation time.
+  R("22. Newborns initiated on breastfeeding immediately after birth lasting to 90 minutes - Total", 0, ["childCare", "nutrition", "breastfeeding_within_90_minutes"]),
+  R("23. Preterm/LBW infants given iron supplementation - Total", 0, ["childCare", "nutrition", "preterm_lbw_iron"]),
+  // Blank: a single breastfeeding status does not verify exclusive breastfeeding
+  // continuously through the sixth month.
+  R("24. Infants exclusively breastfed until 6th month - Total", 0, ["childCare", "nutrition", "exclusive_breastfeeding_6_months"]),
+  R("25. Infants 6 mos. old initiated to comp. feeding w/ continued breastfeeding - Total", 0, ["childCare", "nutrition", "complementary_with_breastfeeding"]),
+  R("26. Infants 6 mos. old initiated to complementary feeding but no longer or never been breastfed - Total", 0, ["childCare", "nutrition", "complementary_without_breastfeeding"]),
+  R("27. Infants 6-11 mos. given 1 dose of Vit. A 100,000 I.U. - Total", 0, ["childCare", "nutrition", "vitamin_a_6_11"]),
+  R("28. Children 12-59 mos. old given 2 doses of Vit. A 200,000 I.U. - Total", 0, ["childCare", "nutrition", "vitamin_a_12_59_two_doses"]),
+  R("29. Infant 6-11 months old who completed MNP supplementation - Total", 0, ["childCare", "nutrition", "mnp_6_11_completed"]),
+  R("30. Children 12-23 mos. who completed MNP supplementation - Total", 0, ["childCare", "nutrition", "mnp_12_23_completed"]),
   S("C3. Deworming Services for Infants, Children and Adolescents"),
   R("31. 1-19 y/o given 2 doses of deworming drug - Total", 0, ["childCare", "deworming", "total", "total"]),
   R("a. PSAC, 1-4 y.o. dewormed (2 doses) - Total", 1, ["childCare", "deworming", "psac", "total"]),
@@ -344,171 +364,19 @@ const G_ROWS = [
 /* ---------- Section H and I ---------- */
 
 const H_ROWS = [
-  // Only fetal deaths are currently derivable from maternal_birth_outcomes.
-  // Other mortality indicators remain blank until an authoritative death
-  // registry with dates, age, and cause/classification is integrated.
-  R("1. Total Deaths"),
-  R("2. Maternal Deaths - Total"),
-  R("3. Under-five Deaths - Total"),
-  R("4. Infant Deaths - Total"),
-  R("5. Neonatal Deaths - Total"),
+  R("1. Total Deaths", 0, ["mortality", "total", "total"]),
+  R("2. Maternal Deaths - Total", 0, ["mortality", "maternal", "total"]),
+  R("3. Under-five Deaths - Total", 0, ["mortality", "under_five", "total"]),
+  R("4. Infant Deaths - Total", 0, ["mortality", "infant", "total"]),
+  R("5. Neonatal Deaths - Total", 0, ["mortality", "neonatal", "total"]),
   R("6. Fetal Deaths - Total", 0, ["maternalDelivery", "births", "fetal_death"]),
-  R("7. Early Neonatal Deaths - Total"),
-  R("8. Perinatal Deaths - Total"),
+  R("7. Early Neonatal Deaths - Total", 0, ["mortality", "early_neonatal", "total"]),
+  R("8. Perinatal Deaths - Total", 0, ["mortality", "perinatal", "total"]),
 ];
 
 const I_ROWS = [
   R("1. Livebirths - Total", 0, ["maternalDelivery", "births", "live"]),
   R("a. Livebirths among 15-19 y/o women - Total", 1, ["maternalDelivery", "age_sex", "live_births", "age_15_19", "female"]),
-];
-
-/* =========================================================
-   SUPPLEMENTARY (NON-FORM) CONSTANTS
-========================================================= */
-
-const AGE_GROUPS = [
-  ["age_0_11", "0-11 months"],
-  ["age_0_12", "0-12 months"],
-  ["age_13_23", "13-23 months"],
-  ["age_24_59", "24-59 months"],
-];
-
-const CHILD_METRICS = [
-  ["male", "Male"],
-  ["female", "Female"],
-  ["deceased_male", "Deceased male"],
-  ["deceased_female", "Deceased female"],
-  ["trans_out_male", "Transferred-out male"],
-  ["trans_out_female", "Transferred-out female"],
-];
-
-const BNS_CHILD_MONITORING_FIELDS = [
-  ["growth", "Growth monitoring records"],
-  ["feeding", "Feeding records"],
-  ["newborn", "Newborn records"],
-  ["deworming", "Deworming records"],
-  ["followups", "Follow-up records"],
-  ["immunization", "Immunization records"],
-  ["micronutrients", "Micronutrient records"],
-];
-
-const BNS_IMMUNIZATION_FIELDS = [
-  ["bcg", "BCG"],
-  ["hepb_24h", "HepB within 24 hours"],
-  ["pentavalent_1", "DPT-Hib-HepB 1 / Pentavalent 1"],
-  ["pentavalent_2", "DPT-Hib-HepB 2 / Pentavalent 2"],
-  ["pentavalent_3", "DPT-Hib-HepB 3 / Pentavalent 3"],
-  ["opv_1", "OPV 1"],
-  ["opv_2", "OPV 2"],
-  ["opv_3", "OPV 3"],
-  ["ipv_1", "IPV 1"],
-  ["ipv_2", "IPV 2"],
-  ["pcv_1", "PCV 1"],
-  ["pcv_2", "PCV 2"],
-  ["pcv_3", "PCV 3"],
-  ["mcv_1", "MCV 1"],
-  ["mcv_2", "MCV 2"],
-  ["fic", "FIC"],
-  ["cic", "CIC"],
-];
-
-const MATERNAL_SECTIONS = [
-  [
-    "pregnancy_tracking",
-    "Pregnancy tracking",
-    [
-      ["new", "New pregnancies"],
-      ["total", "Total pregnancies"],
-      ["last_month", "Pregnancies from last month"],
-      ["mc_book", "With MC book"],
-      ["birth_plan", "With birth plan"],
-      ["completed_home_visits", "Completed pregnancy home visits"],
-    ],
-  ],
-  [
-    "deliveries",
-    "Deliveries",
-    [
-      ["total", "Total deliveries"],
-      ["with_pnv4", "With PNV4"],
-      ["home_delivery", "Home deliveries"],
-      ["at_health_facility", "Health facility deliveries"],
-      ["with_completed_4_hv", "Completed four home visits"],
-    ],
-  ],
-  [
-    "breastfeeding",
-    "Breastfeeding",
-    [
-      ["initiated_breastfeeding", "Initiated breastfeeding"],
-      ["exclusively_breastfed", "Exclusively breastfed"],
-    ],
-  ],
-  [
-    "postpartum",
-    "Postpartum",
-    [
-      ["pregnant_next_month", "Pregnant again following month"],
-      ["fp_completed_home_visit", "Family planning home visits completed"],
-    ],
-  ],
-  [
-    "iec",
-    "Information, education and communication",
-    [
-      ["bench_conference", "Bench conferences"],
-      ["care_giver_class", "Caregiver classes"],
-      ["household_study_group", "Household study groups"],
-      ["individual_health_counseling", "Individual health counseling"],
-    ],
-  ],
-];
-
-const POSTPARTUM_FIELDS = [
-  ["mothers_monitored", "Mothers monitored (source count)"],
-  ["total_visits", "Total postpartum visits"],
-  ["reviewed_visits", "Reviewed visits"],
-  ["pending_visits", "Pending review"],
-  ["returned_visits", "Returned visits"],
-  ["scheduled_followups", "Mothers with scheduled follow-ups (source count)"],
-  ["overdue_followups", "Mothers with overdue follow-ups (source count)"],
-];
-
-const postpartumCount = (value) =>
-  value != null &&
-  value !== "" &&
-  typeof value !== "boolean" &&
-  Number.isSafeInteger(Number(value)) &&
-  Number(value) >= 0
-    ? Number(value)
-    : "Not available";
-
-const FP_METHODS = [
-  ["btl", "BTL"],
-  ["coc", "COC"],
-  ["iud", "IUD"],
-  ["lam", "LAM"],
-  ["nsv", "NSV"],
-  ["pop", "POP"],
-  ["dmpa", "DMPA"],
-  ["condom", "Condom"],
-  ["implant", "Implant"],
-  ["age_15_19", "Age 15-19"],
-  ["age_20_49", "Age 20-49"],
-];
-
-const RECORDS = [
-  ["pregnant_women", "Pregnant women"],
-  ["deaths", "Deaths"],
-  ["delivery_details", "Delivery details"],
-  ["women_deworming", "Women deworming"],
-  ["pregnant_deworming", "Pregnant women deworming"],
-  ["tb_dots_referrals", "TB-DOTS referrals"],
-  ["teenage_pregnancy", "Teenage pregnancies"],
-  ["agencies_coordinated", "Agencies coordinated"],
-  ["nutrition_assessment", "Nutrition assessments"],
-  ["postpartum_vitamin_a", "Postpartum vitamin A"],
-  ["consultation_referrals", "Consultation referrals"],
 ];
 
 /* =========================================================
@@ -581,6 +449,7 @@ export async function downloadMidwifeNurseFhsisPdf({
   maternalTotals = {},
   maternalDeliveryTotals = {},
   childCareTotals = {},
+  mortalityTotals = {},
   oralHealthTotals = {},
   bnsCount = 0,
   bhwCount = 0,
@@ -590,7 +459,10 @@ export async function downloadMidwifeNurseFhsisPdf({
   coverageWarningCount = 0,
   // Printed on the official form header. Pass your own values if needed.
   provinceName = "Leyte",
-  cityName = "",
+  cityName = "Ormoc City",
+  barangayName = "",
+  projectedPopulation = null,
+  familyPlanningTotals = null,
 }) {
   const iconData = await getHeaderImage();
 
@@ -635,6 +507,9 @@ export async function downloadMidwifeNurseFhsisPdf({
     if (path[0] === "oralHealth") {
       return path.slice(1).reduce((o, k) => o?.[k], oralHealthTotals);
     }
+    if (path[0] === "mortality") {
+      return path.slice(1).reduce((o, k) => o?.[k], mortalityTotals);
+    }
     return path.reduce((o, k) => o?.[k], bhwTotals);
   };
 
@@ -642,7 +517,9 @@ export async function downloadMidwifeNurseFhsisPdf({
   const cellVal = (path) => {
     if (!path) return "";
     const value = fromPath(path);
-    if (path[0] === "oralHealth" && value == null) return "";
+    // Missing/null source data means "not available", not a measured zero.
+    // Preserve an actual numeric 0 as "0".
+    if (value === null || value === undefined || value === "") return "";
     return fmt(count(value));
   };
 
@@ -657,12 +534,26 @@ export async function downloadMidwifeNurseFhsisPdf({
     pdf.text(label, 42, yy);
 
     const x0 = 42 + pdf.getTextWidth(label) + 2;
-
-    if (value) pdf.text(String(value), x0 + 1, yy - 0.3);
+    const valueX = x0 + 1;
+    // Leave room for the right-side reporting-period/A1 block. Multiple
+    // assigned barangay names are kept on one line with a fitted font so
+    // they do not overlap the city/province fields below.
+    const maxValueWidth = Math.max(24, W - 48 - valueX);
+    const displayValue = value == null ? "" : String(value);
+    if (displayValue) {
+      let valueFontSize = 8.5;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(valueFontSize);
+      while (pdf.getTextWidth(displayValue) > maxValueWidth && valueFontSize > 5) {
+        valueFontSize -= 0.25;
+        pdf.setFontSize(valueFontSize);
+      }
+      pdf.text(displayValue, valueX, yy - 0.3, { maxWidth: maxValueWidth });
+    }
 
     if (underline) {
       pdf.setLineWidth(0.2);
-      pdf.line(x0, yy + 0.9, x0 + 75, yy + 0.9);
+      pdf.line(x0, yy + 0.9, Math.min(x0 + 75, W - 45), yy + 0.9);
     }
   };
 
@@ -675,13 +566,18 @@ export async function downloadMidwifeNurseFhsisPdf({
     pdf.addImage(iconData, "PNG", 13, 10.5, 24, 24);
 
     headerField("FHSIS REPORT for the YEAR:", year, 15, false);
-    headerField("Name of Barangay/City:", cityName || districtName, 21, true);
-    headerField("Name of Province:", provinceName, 27, true);
-    headerField("Projected Population of the Year:", "", 33, true);
+    headerField("Name of Barangay:", barangayName || districtName, 20, true);
+    headerField("Name of City/Municipality:", cityName || "Ormoc City", 25, true);
+    headerField("Name of Province:", provinceName, 30, true);
+    headerField("Projected Population of the Year:", projectedPopulation == null ? "PENDING OFFICIAL FIGURE" : fmt(projectedPopulation), 35, true);
 
     pdf.setFont("helvetica", "normal");
     pdf.setFontSize(7.5);
-    pdf.text(`Reporting period: ${monthName} ${year}`, W - 42, 15, {
+    const qStartMonth = Math.floor((Number(month) - 1) / 3) * 3 + 1;
+    const qEndMonth = qStartMonth + 2;
+    const qStart = `${year}-${String(qStartMonth).padStart(2, "0")}-01`;
+    const qEnd = `${year}-${String(qEndMonth).padStart(2, "0")}-${String(new Date(Number(year), qEndMonth, 0).getDate()).padStart(2, "0")}`;
+    pdf.text(`Reporting period: ${monthName} ${year} | FP quarter: ${qStart} to ${qEnd}`, W - 42, 15, {
       align: "right",
     });
 
@@ -692,39 +588,6 @@ export async function downloadMidwifeNurseFhsisPdf({
     pdf.setFont("helvetica", "bolditalic");
     pdf.setFontSize(9);
     pdf.text("For submission to PHO/CHO", W / 2, 41.5, { align: "center" });
-  };
-
-  const drawAnnexHeader = () => {
-    pdf.setDrawColor(40);
-    pdf.setLineWidth(0.3);
-    pdf.rect(10, 8, W - 20, 29);
-    pdf.line(W - 40, 8, W - 40, 37);
-
-    pdf.addImage(iconData, "PNG", 13, 10.5, 24, 24);
-
-    pdf.setTextColor(0);
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(10);
-    pdf.text("SUPPLEMENTARY CONSOLIDATION DATA", 42, 17);
-
-    pdf.setFontSize(8);
-    pdf.text(
-      "Not part of the official FHSIS A1 form. System-generated source totals.",
-      42,
-      23,
-    );
-
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(7.5);
-    pdf.text(
-      `Reporting period: ${monthName} ${year}   |   District: ${districtName || "-"}`,
-      42,
-      29,
-    );
-
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(20);
-    pdf.text("SUPP", W - 25, 27, { align: "center" });
   };
 
   /* -------------------------------------------------------
@@ -807,7 +670,22 @@ export async function downloadMidwifeNurseFhsisPdf({
       ],
       ["10-14 y/o", "15-19 y/o", "20-49 y/o"],
     ],
-    body: A1_ROWS.map((text) => [lbl(text), "", "", "", "", "", ""]),
+    body: A1_ROWS.map((text, index) => {
+      const a1 = familyPlanningTotals?.a1 || {};
+      const unmet = a1.unmet_need || {};
+      const residents = a1.residents || {};
+      const estimatedWra = Number.isFinite(Number(projectedPopulation)) && Number(projectedPopulation) > 0
+        ? Math.round(Number(projectedPopulation) * 0.2565)
+        : null;
+      if (index === 0) {
+        const rate = estimatedWra ? (Number(unmet.total_wra_15_49 || 0) / estimatedWra) * 100 : null;
+        return [lbl(text), "", "", "", rate == null ? "" : `${rate.toFixed(2)}%`, "", ""];
+      }
+      if (index === 1) {
+        return [lbl(text), fmt(count(unmet.age_10_14)), fmt(count(unmet.age_15_19)), fmt(count(unmet.age_20_49)), fmt(count(unmet.total_wra_15_49)), "", ""];
+      }
+      return [lbl(text), "", "", "", estimatedWra == null ? "" : fmt(estimatedWra), "", ""];
+    }),
     colWidths: [100, 17, 17, 17, 25, 45, 52],
   });
 
@@ -853,32 +731,39 @@ export async function downloadMidwifeNurseFhsisPdf({
     Array.from({ length: 6 }).flatMap(() => AGE4),
   ];
 
-  const fpGroups = bhwTotals?.family_planning || {};
+  const fpGroups = familyPlanningTotals || bhwTotals?.family_planning || {};
+  const a2Groups = [
+    "current_users_beginning", "new_acceptors", "other_acceptors",
+    "dropouts", "current_users_end", "new_acceptors_last_month",
+  ];
+  const a2AgeKeys = ["age_10_14", "age_15_19", "age_20_49"];
 
   const a2Body = FP_ROWS.map(([label, indent, methods]) => {
-    // 1 label + 24 numeric + CPR + interpretation + recommendations
     const cells = Array(28).fill("");
     cells[0] = lbl(label, indent);
-
-    Object.entries(FP_GROUP_COLUMN).forEach(([group, g]) => {
+    a2Groups.forEach((group, groupIndex) => {
       const data = fpGroups[group] || {};
-      const base = 1 + g * 4;
-
+      const base = 1 + groupIndex * 4;
       if (Array.isArray(methods)) {
-        cells[base + 3] = String(
-          methods.reduce((sum, m) => sum + count(data[m]), 0),
-        );
+        a2AgeKeys.forEach((ageKey, ageIndex) => {
+          cells[base + ageIndex] = String(methods.reduce((sum, method) => sum + count(data[`${method}_${ageKey}`]), 0));
+        });
+        cells[base + 3] = String(methods.reduce((sum, method) => sum + count(data[method]), 0));
+      } else if (methods === "ALL") {
+        a2AgeKeys.forEach((ageKey, ageIndex) => {
+          cells[base + ageIndex] = String(count(data[ageKey]));
+        });
+        cells[base + 3] = String(ALL_FP_METHODS.reduce((sum, method) => sum + count(data[method]), 0));
       }
-
-      if (methods === "ALL") {
-        cells[base + 1] = String(count(data.age_15_19));
-        cells[base + 2] = String(count(data.age_20_49));
-        cells[base + 3] = String(
-          ALL_FP_METHODS.reduce((sum, m) => sum + count(data[m]), 0),
-        );
+      if (group === "current_users_end") {
+        const population = Number(projectedPopulation);
+        const estimatedWra = Number.isFinite(population) && population > 0 ? population * 0.2565 : 0;
+        const currentUsers = Array.isArray(methods)
+          ? methods.reduce((sum, method) => sum + count(data[method]), 0)
+          : methods === "ALL" ? ALL_FP_METHODS.reduce((sum, method) => sum + count(data[method]), 0) : 0;
+        cells[25] = estimatedWra > 0 ? `${((currentUsers / estimatedWra) * 100).toFixed(2)}%` : "";
       }
     });
-
     return cells;
   });
 
@@ -890,6 +775,19 @@ export async function downloadMidwifeNurseFhsisPdf({
     headFontSize: 4.8,
     minRow: 6,
   });
+
+  if (familyPlanningTotals?.quarter?.end) {
+    const quarterEndDate = new Date(`${familyPlanningTotals.quarter.end}T00:00:00`);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    if (quarterEndDate > today) {
+      pdf.setFont("helvetica", "italic");
+      pdf.setFontSize(6);
+      pdf.setTextColor(90);
+      pdf.text(`Note: Family Planning quarterly figures are provisional as of ${familyPlanningTotals.quarter.as_of || "the current date"}; the selected quarter has not yet ended.`, left, y + 1);
+      y += 4;
+    }
+  }
+
 
   /* -------------------------------------------------------
      SECTION B. MATERNAL CARE AND SERVICES
@@ -961,7 +859,16 @@ export async function downloadMidwifeNurseFhsisPdf({
     const byAge = indicatorKey ? maternalDeliveryTotals?.age_sex?.[indicatorKey] : null;
     if (byAge) {
       const cell = (group) => ({ content: fmt(count(byAge?.[group]?.female)), colSpan: 2 });
-      return [lbl(r.l, r.i), "", cell("age_10_14"), cell("age_15_19"), cell("age_20_49"), cell("total"), "", ""];
+      // Fetal-death total is sourced from the outcome records directly.
+      // Keep the age/sex breakdown based only on classifiable records, but
+      // show the verified overall count in the Total column even when the
+      // mother's age or fetal sex is missing. This makes B2 item 24c
+      // reconcile with Section H item 6 without inventing a sex/age category.
+      const totalCell =
+        r.ageKey === "fetal_death"
+          ? { content: cellVal(r.src), colSpan: 2 }
+          : cell("total");
+      return [lbl(r.l, r.i), "", cell("age_10_14"), cell("age_15_19"), cell("age_20_49"), totalCell, "", ""];
     }
     return [lbl(r.l, r.i), "", mergedPair(), mergedPair(), mergedPair(), mergedPair(cellVal(r.src)), "", ""];
   });
@@ -971,6 +878,22 @@ export async function downloadMidwifeNurseFhsisPdf({
     body: b2Body,
     colWidths: [85, 20, ...Array(8).fill(11), 35, 45],
   });
+
+  // Explain the deliberately blank supplementation-completion cells.
+  // Do not convert "given" or tablet quantity into "completed" without an
+  // approved clinical/reporting threshold.
+  pdf.setFont("helvetica", "italic");
+  pdf.setFontSize(6);
+  pdf.setTextColor(75);
+  const completionNote =
+    "Note: B1 items 5-6 and B3 item 26 are left blank because the source records administrations/quantities but no approved completion threshold is configured.";
+  const noteLines = pdf.splitTextToSize(completionNote, contentW);
+  if (y + noteLines.length * 2.8 > H - 16) {
+    pdf.addPage();
+    y = TOP;
+  }
+  pdf.text(noteLines, left, y + 1);
+  y += noteLines.length * 2.8 + 3;
 
   /* -------------------------------------------------------
      COUNT-STYLE SECTIONS (C, D, E, F, H, I)
@@ -1004,8 +927,9 @@ export async function downloadMidwifeNurseFhsisPdf({
       if (r.sub) return subRow(r.sub, 8);
       if (r.src?.[0] === "childCare") {
         const base = r.src.slice(0, -1);
+        const label = String(r.l || "").replaceAll("{REPORTING_MONTH}", monthName);
         return [
-          lbl(r.l, r.i),
+          lbl(label, r.i),
           "",
           cellVal([...base, "male"]),
           cellVal([...base, "female"]),
@@ -1028,7 +952,7 @@ export async function downloadMidwifeNurseFhsisPdf({
           "",
         ];
       }
-      return [lbl(r.l, r.i), "", "", "", cellVal(r.src), "", "", ""];
+      return [lbl(String(r.l || "").replaceAll("{REPORTING_MONTH}", monthName), r.i), "", "", "", cellVal(r.src), "", "", ""];
     });
 
   const countSection = (rows, headOptions) =>
@@ -1038,6 +962,8 @@ export async function downloadMidwifeNurseFhsisPdf({
       colWidths: COUNT_WIDTHS,
     });
 
+  // Section C2 uses dated feeding and micronutrient records plus linked newborn outcomes.
+  // Indicators without an explicit source value remain blank rather than being treated as zero.
   // Section C
   countSection(C_ROWS, {
     title: "Section C. Child Care and Services",
@@ -1146,249 +1072,10 @@ export async function downloadMidwifeNurseFhsisPdf({
   pdf.setFontSize(7);
   pdf.setTextColor(60);
   pdf.text(
-    "Blank cells: indicator is not captured in the submitted BNS and BHW reports. See the supplementary pages for all consolidated source totals.",
+    "Blank cells indicate that the corresponding A1 indicator is not available in the submitted source data.",
     left,
     y + 2,
   );
-
-  const formPages = pdf.internal.getNumberOfPages();
-
-  /* =======================================================
-     SUPPLEMENTARY PAGES (system data that has no A1 row)
-  ======================================================= */
-
-  pdf.addPage();
-  y = TOP;
-
-  const annexHeading = (title) => {
-    // keep a heading together with the first rows of its table
-    if (y > H - 55) {
-      pdf.addPage();
-      y = TOP;
-    }
-
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(10);
-    pdf.setTextColor(0);
-    pdf.text(title, left, y);
-    y += 4;
-  };
-
-  const annexTable = (head, body, colWidths) =>
-    drawTable({
-      head: [head],
-      body,
-      colWidths,
-      fontSize: 7,
-      headFontSize: 7,
-      minRow: 0,
-    });
-
-  annexHeading("S1. REPORT INFORMATION");
-
-  annexTable(["Report version"], [[reportLabel]]);
-
-  if (retiredBnsCount != null && retiredBhwCount != null) {
-    annexTable(
-      [
-        "BNS sources from retired workers",
-        "BHW sources from retired workers",
-      ],
-      [[retiredBnsCount, retiredBhwCount]],
-    );
-  }
-
-  if (coverageWarningCount > 0) {
-    annexTable(
-      ["Coverage warning"],
-      [
-        [
-          `${coverageWarningCount} source reports require verification. Preview only; not eligible for submission.`,
-        ],
-      ],
-    );
-  }
-
-  annexTable(
-    [
-      "District",
-      "Prepared by (Midwife)",
-      "Submitted to (Nurse)",
-      "BNS sources",
-      "BHW sources",
-    ],
-    [
-      [
-        districtName || "-",
-        midwifeName || "-",
-        nurseName || "Not selected",
-        bnsCount,
-        bhwCount,
-      ],
-    ],
-  );
-
-  annexHeading("S2. CHILD HEALTH AND NUTRITION INDICATORS (BNS REPORTS)");
-
-  annexTable(
-    [
-      "Age group",
-      "Male",
-      "Female",
-      "Deceased male",
-      "Deceased female",
-      "Transferred-out male",
-      "Transferred-out female",
-    ],
-    AGE_GROUPS.map(([key, label]) => [
-      label,
-      ...CHILD_METRICS.map(([field]) => count(bnsTotals?.[key]?.[field])),
-    ]),
-  );
-
-  annexTable(
-    ["Child monitoring category", "Source record count"],
-    BNS_CHILD_MONITORING_FIELDS.map(([key, label]) => [
-      label,
-      count(bnsTotals?.child_monitoring?.[key]),
-    ]),
-    [200],
-  );
-
-  annexHeading("BNS IMMUNIZATION DETAILS");
-  annexTable(
-    ["Vaccine / dose", "Administered record count"],
-    BNS_IMMUNIZATION_FIELDS.map(([key, label]) => [
-      label,
-      count(bnsTotals?.immunization?.[key]),
-    ]),
-    [200],
-  );
-
-  pdf.setFontSize(7);
-  pdf.setFont("helvetica", "italic");
-  pdf.setTextColor(0);
-
-  if (y > H - 20) {
-    pdf.addPage();
-    y = TOP;
-  }
-
-  pdf.text(
-    "Note: The 0-11 and 0-12 month groups overlap; do not sum them as unique children.",
-    left,
-    y,
-  );
-
-  y += 9;
-
-  annexHeading("S3. MATERNAL AND COMMUNITY HEALTH INDICATORS (BHW REPORTS)");
-
-  for (const [key, label, fields] of MATERNAL_SECTIONS) {
-    annexHeading(label);
-
-    annexTable(
-      ["Indicator", "Total"],
-      fields.map(([field, name]) => [
-        name,
-        count(bhwTotals?.[key]?.[field]),
-      ]),
-      [200],
-    );
-  }
-
-  annexHeading("S4. MATERNAL POSTPARTUM MONITORING");
-
-  const pp = bhwTotals?.maternal_postpartum_indicators;
-  const available = Number(pp?.included_source_reports) > 0;
-
-  annexTable(
-    ["Indicator", "Total"],
-    POSTPARTUM_FIELDS.map(([key, label]) => [
-      label,
-      available ? postpartumCount(pp[key]) : "Not available",
-    ]),
-    [200],
-  );
-
-  const postpartumNotes = [
-    available
-      ? `${postpartumCount(pp.included_source_reports)} of ${postpartumCount(pp.total_source_reports)} reviewed BHW reports included.`
-      : "Postpartum data unavailable in this report.",
-    ...(Number(pp?.excluded_source_reports) > 0
-      ? [`Incomplete coverage: ${pp.excluded_source_reports} source reports excluded.`]
-      : []),
-    ...(Array.isArray(pp?.cutoff_dates) && pp.cutoff_dates.length
-      ? [`Follow-up cutoffs: ${pp.cutoff_dates.join(", ")}.`]
-      : []),
-    "Mother counts are summed source counts, not unique district patients. Review statuses reflect source generation.",
-  ];
-
-  annexTable(
-    ["Postpartum reporting notes"],
-    postpartumNotes.map((note) => [note]),
-  );
-
-  annexHeading("S5. FAMILY PLANNING INDICATORS (METHOD AND AGE GROUP)");
-
-  annexTable(
-    ["Method or age group", "Current users", "New acceptors", "Dropouts"],
-    FP_METHODS.map(([key, label]) => [
-      label,
-      ...["current_users", "new_acceptors", "dropouts"].map((group) =>
-        count(bhwTotals?.family_planning?.[group]?.[key]),
-      ),
-    ]),
-  );
-
-  annexHeading("S6. DETAILED RECORD COUNTS");
-
-  annexTable(
-    ["Record category", "Count"],
-    [
-      ...RECORDS.map(([key, label]) => [
-        label,
-        count(bhwTotals?.records?.[key]),
-      ]),
-      ...[
-        ["first_trimester", "First trimester prenatal entries"],
-        ["second_trimester", "Second trimester prenatal entries"],
-        ["third_trimester", "Third trimester prenatal entries"],
-      ].map(([key, label]) => [
-        label,
-        count(bhwTotals?.prenatal_checkup?.[key]),
-      ]),
-      ["Oral health service records", count(oralHealthTotals?.source_records)],
-    ],
-    [200],
-  );
-
-  annexHeading("S7. REPORTING NOTES");
-
-  const notes = [
-    "Totals reflect only the approved BNS and reviewed BHW reports selected by the application.",
-    "Valid historical services remain reportable after patient archive or worker retirement.",
-    "Counts of individual record entries are not necessarily counts of unique people.",
-    "Family-planning totals are placed in the A2 table by method; age-group totals appear only on the Total Current Users row, because method-by-age data is not captured.",
-    "Family-planning columns follow the reporting period of the source reports, not necessarily a full quarter.",
-    "Cells in the A1 form that are left blank are indicators not captured by the system.",
-    "Section D oral-health counts are based on oral_health_services linked to residents in the Midwife's assigned local areas. Residents are counted once per indicator in the reporting month using age on service_date.",
-    "This is a system-generated district consolidation, not a complete official FHSIS A1 form.",
-  ];
-
-  for (const note of notes) {
-    if (y > H - 20) {
-      pdf.addPage();
-      y = TOP;
-    }
-
-    pdf.setFontSize(7.5);
-    pdf.setFont("helvetica", "normal");
-    pdf.setTextColor(0);
-    pdf.text(`- ${note}`, left, y);
-
-    y += 5;
-  }
 
   /* =======================================================
      REPEAT HEADER AND FOOTER ON EVERY PAGE
@@ -1399,8 +1086,7 @@ export async function downloadMidwifeNurseFhsisPdf({
   for (let i = 1; i <= pages; i++) {
     pdf.setPage(i);
 
-    if (i <= formPages) drawFormHeader();
-    else drawAnnexHeader();
+    drawFormHeader();
 
     pdf.setDrawColor(130);
     pdf.setLineWidth(0.2);
@@ -1421,7 +1107,8 @@ export async function downloadMidwifeNurseFhsisPdf({
      DOWNLOAD PDF
   ======================================================= */
 
+  const reportingBarangays = barangayName || districtName;
   pdf.save(
-    `FHSIS_A1_${safe(districtName)}_${monthName}_${year}_${safe(reportLabel)}.pdf`,
+    `FHSIS_A1_${safe(reportingBarangays)}_${monthName}_${year}_${safe(reportLabel)}.pdf`,
   );
 }

@@ -200,7 +200,10 @@ export async function queueWorkerAction(user, action) {
 async function checkedWorker(user, workerId) {
   ensureMidwife(user);
 
-  const { data, error } = await supabase
+  // Fetch the worker without embedding barangays. The database has more
+  // than one relationship between users and barangays, so a PostgREST
+  // embed such as barangays(...) is ambiguous and can stop offline sync.
+  const { data: worker, error: workerError } = await supabase
     .from("users")
     .select(
       `
@@ -208,30 +211,49 @@ async function checkedWorker(user, workerId) {
       username,
       role,
       is_active,
+      is_retired,
       barangay_id,
-      barangays (
-        id,
-        district_id
-      )
+      district_id
       `
     )
     .eq("id", workerId)
     .maybeSingle();
 
-  if (error) throw error;
+  if (workerError) throw workerError;
 
   if (
-    !data ||
-    !["bns", "bhw"].includes(data.role) ||
-    String(data.barangays?.district_id) !==
-      String(user.district_id)
+    !worker ||
+    !["bns", "bhw"].includes(worker.role) ||
+    worker.is_retired === true ||
+    String(worker.district_id) !== String(user.district_id)
   ) {
     throw new Error(
       "This worker is no longer eligible for management in your district."
     );
   }
 
-  return data;
+  // Resolve the worker's barangay with a separate, unambiguous query.
+  const { data: barangay, error: barangayError } = await supabase
+    .from("barangays")
+    .select("id, district_id")
+    .eq("id", worker.barangay_id)
+    .eq("district_id", user.district_id)
+    .maybeSingle();
+
+  if (barangayError) throw barangayError;
+
+  if (!barangay) {
+    throw new Error(
+      "The worker's barangay is no longer available in your district."
+    );
+  }
+
+  // Keep the `barangays` property so existing downstream code can continue
+  // reading worker.barangays without needing another change.
+  return {
+    ...worker,
+    barangays: barangay,
+  };
 }
 
 /* =========================================================
